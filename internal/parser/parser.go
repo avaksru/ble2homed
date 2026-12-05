@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avaksru/ble2homed/pkg/types"
+	"github.com/rs/zerolog/log"
 )
 
 // Известные UUID сервисов GATT
@@ -125,6 +126,20 @@ func ParseBLEDataWithBindKey(adv types.Advertisement, cfg *types.BLEConfig, bind
 			for k, v := range parseWeightScale(sd.Data, now) {
 				result[k] = v
 			}
+		}
+
+		// Весы с импедансом: Mi Body Composition Scale 2 (XMTZC05HM), UUID 0x181B
+		if strings.Contains(uuid, "181B") {
+			scale := parseBodyCompositionScale(sd.Data, now)
+			for k, v := range scale {
+				result[k] = v
+			}
+			// Сырой пакет весов в лог: помогает разбирать, почему измерение не принято.
+			log.Debug().
+				Str("mac", adv.Addr).
+				Str("data", hex.EncodeToString(sd.Data)).
+				Int("parsed", len(scale)).
+				Msg("Scale 181B frame")
 		}
 
 		// Известные сервисы

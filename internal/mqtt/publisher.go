@@ -558,7 +558,7 @@ func (p *Publisher) hasUsefulDeviceData(device *types.Device) bool {
 		}
 
 		switch key {
-		case "temp", "humidity", "battery", "pressure", "illuminance", "weight":
+		case "temp", "humidity", "battery", "pressure", "illuminance", "weight", "impedance":
 			if val.Value != nil {
 				return true
 			}
@@ -793,7 +793,7 @@ func (p *Publisher) PublishAdvertisement(mac string, adv types.Advertisement, pa
 	usefulFields := map[string]interface{}{}
 	for key, val := range parsed {
 		if val.Value != nil && (val.Source == "BTHome v2" && val.Type != "device_info" && val.Type != "packet_id" ||
-			key == "temp" || key == "humidity" || key == "battery" || key == "pressure" || key == "illuminance") {
+			key == "temp" || key == "humidity" || key == "battery" || key == "pressure" || key == "illuminance" || key == "weight" || key == "impedance") {
 			usefulFields[key] = val.Value
 		}
 	}
