@@ -47,6 +47,11 @@ func DefaultConfig() *types.Config {
 			MaxAge:     28,
 			Compress:   true,
 		},
+		HomeAssistant: types.HomeAssistantConfig{
+			Enabled: false,
+			Prefix:  "homeassistant",
+			Status:  "homeassistant/status",
+		},
 	}
 }
 

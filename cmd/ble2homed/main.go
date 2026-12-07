@@ -137,8 +137,8 @@ func run(ctx context.Context, cfg *types.Config) error {
 		return fmt.Errorf("failed to load known devices from database: %w", err)
 	}
 
-	// 4. Создаем discovery
-	hadiscovery := discovery.NewDiscovery(mqttClient, log.Logger)
+	// 4. Создаем discovery (Home Assistant MQTT Discovery)
+	hadiscovery := discovery.NewDiscovery(mqttClient, log.Logger, cfg.HomeAssistant, cfg.Publish.BasePrefix, cfg.KnownDevices)
 
 	// 4. Создаем history manager
 	historyConfig := history.HistoryConfig{
@@ -240,10 +240,10 @@ func run(ctx context.Context, cfg *types.Config) error {
 			}
 		}
 
-		// Публикация discovery (периодически)
+		// Публикация Home Assistant discovery при обнаружении устройства
 		device, exists := publisher.GetDevice(adv.Addr)
 		if exists {
-			hadiscovery.PublishDiscovery(device, cfg.Publish.BasePrefix)
+			hadiscovery.PublishDiscovery(device)
 		}
 	})
 
@@ -260,8 +260,8 @@ func run(ctx context.Context, cfg *types.Config) error {
 	}
 	defer webServer.Stop()
 
-	// 8. Публикуем availability
-	hadiscovery.PublishAvailability(cfg.Publish.BasePrefix)
+	// 8. Публикуем availability Home Assistant
+	hadiscovery.PublishAvailability()
 
 	// 9. Периодические задачи
 	wg.Add(1)
@@ -294,12 +294,12 @@ func periodicTasks(ctx context.Context, publisher *mqtt.Publisher, hadiscovery *
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			// Публикация discovery для всех устройств
+			// Публикация Home Assistant discovery для всех устройств
 			for _, device := range publisher.GetAllDevices() {
-				hadiscovery.PublishDiscovery(device, cfg.Publish.BasePrefix)
+				hadiscovery.PublishDiscovery(device)
 			}
-			// Публикация availability
-			hadiscovery.PublishAvailability(cfg.Publish.BasePrefix)
+			// Публикация availability Home Assistant
+			hadiscovery.PublishAvailability()
 			// Проверка устройств на offline по presence_timeout
 			publisher.CheckOfflineDevices()
 

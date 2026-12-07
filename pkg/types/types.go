@@ -41,6 +41,7 @@ type Config struct {
 	History            HistoryConfig           `yaml:"history" json:"history"`
 	Web                WebConfig               `yaml:"web" json:"web"`
 	Log                LogConfig               `yaml:"log" json:"log"`
+	HomeAssistant      HomeAssistantConfig     `yaml:"homeassistant" json:"homeassistant"`
 }
 
 // KnownDevice — информация об известном устройстве
@@ -104,6 +105,13 @@ type HistoryConfig struct {
 type WebConfig struct {
 	Enabled bool `yaml:"enabled" json:"enabled"`
 	Port    int  `yaml:"port" json:"port"`
+}
+
+// HomeAssistantConfig — настройки Home Assistant MQTT Discovery
+type HomeAssistantConfig struct {
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+	Prefix  string `yaml:"prefix" json:"prefix"`
+	Status  string `yaml:"status" json:"status"`
 }
 
 // LogConfig — настройки логирования
