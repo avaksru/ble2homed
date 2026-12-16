@@ -53,11 +53,116 @@ journalctl -u homed-ble -f
 
 ### install.sh (любой Linux с systemd или OpenWrt)
 
+Универсальный скрипт установки, обновления и удаления `homed-ble`. Скачивает релиз с GitHub, проверяет SHA256-суммы, устанавливает бинарник в `/usr/bin/homed-ble`, конфигурацию в `/etc/homed/homed-ble.conf`, плагин homed-web в `/usr/share/homed-web/plugin/` и настраивает службу (systemd на обычном Linux, procd на OpenWrt).
+
+#### Быстрая установка
+
 ```sh
 curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
 ```
 
-После установки задайте подключение к брокеру и источники в `/etc/homed/homed-ble.conf` (см. раздел «Конфигурация») и перезапустите службу.
+Или, если `curl` недоступен:
+
+```sh
+wget -qO- https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
+```
+
+#### Требования
+
+- Права root (запускайте под `sudo` или от root)
+- `curl` или `wget`
+- systemd (обычный Linux) или OpenWrt с procd
+- Для проверки контрольных сумм: `sha256sum` или `openssl`
+
+#### Синтаксис
+
+```sh
+install.sh [install|uninstall] [опции]
+```
+
+| Опция | Переменная окружения | Описание |
+|-------|----------------------|----------|
+| `install` | — | Установить или обновить `homed-ble` (действие по умолчанию) |
+| `uninstall` | — | Удалить `homed-ble` |
+| `--repo OWNER/NAME` | `REPO` | Репозиторий GitHub с релизами (по умолчанию `avaksru/ble2homed`) |
+| `--version VERSION` | `VERSION` | Версия: `latest`, `nightly` или тег релиза (по умолчанию `latest`) |
+| `--no-start` | — | Установить, но не запускать службу |
+| `--purge` | — | При удалении также удалить `/etc/homed/homed-ble.conf` |
+| `--force` | — | Установить, даже если `homed-ble` уже установлен как пакет (`.ipk`, `.apk`, `.deb`) |
+| `-h`, `--help` | — | Показать справку |
+
+#### Примеры
+
+Установка последней стабильной версии:
+
+```sh
+curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
+```
+
+Установка nightly-сборки:
+
+```sh
+curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- --version nightly
+```
+
+Установка конкретного тега:
+
+```sh
+curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- --version v1.2.3
+```
+
+Установка без автозапуска службы:
+
+```sh
+curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- --no-start
+```
+
+Удаление:
+
+```sh
+curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- uninstall
+```
+
+Удаление с удалением конфигурации:
+
+```sh
+curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- uninstall --purge
+```
+
+Локальный запуск (скачать скрипт один раз и запускать с опциями):
+
+```sh
+wget https://github.com/avaksru/ble2homed/releases/latest/download/install.sh
+sudo sh install.sh --version nightly --no-start
+```
+
+#### После установки
+
+Скрипт размещает файлы по путям из таблицы в начале раздела «Установка»: бинарник — `/usr/bin/homed-ble`, конфигурация — `/etc/homed/homed-ble.conf` (не перезаписывается при обновлении), плагин homed-web — `/usr/share/homed-web/plugin/`, служба — systemd-юнит или проcd-скрипт на OpenWrt.
+
+После установки отредактируйте подключение к брокеру и источники в `/etc/homed/homed-ble.conf` (см. раздел «Конфигурация») и перезапустите службу.
+
+#### Управление службой
+
+**systemd:**
+
+```sh
+sudo systemctl start homed-ble
+sudo systemctl enable homed-ble
+sudo systemctl status homed-ble
+sudo journalctl -u homed-ble -f
+```
+
+**OpenWrt (procd):**
+
+```sh
+/etc/init.d/homed-ble start
+/etc/init.d/homed-ble enable
+/etc/init.d/homed-ble status
+logread -f -e homed-ble
+```
+
+При изменении конфигурации перезапустите службу (`systemctl restart homed-ble` или `/etc/init.d/homed-ble restart`).
 
 ### Сборка из исходников
 
