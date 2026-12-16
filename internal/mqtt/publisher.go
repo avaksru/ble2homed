@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/pkg/types"
 	"github.com/rs/zerolog"
 )
@@ -27,7 +28,10 @@ type Publisher struct {
 	maxDevices          int // максимальное количество устройств
 	version             string
 	permitJoin          bool
-	lastBleStatusHash   string // хэш последнего опубликованного status/ble
+	lastBleStatusHash   string     // хэш последнего опубликованного status/ble
+	statusMu            sync.Mutex // serializes status/ble publishing
+	sourceStatus        func() []types.SourceStatus
+	deviceLinks         func(mac string) map[string]int
 	lastDeviceAddedTime time.Time
 }
 
@@ -755,18 +759,21 @@ func (p *Publisher) PublishAdvertisement(mac string, adv types.Advertisement, pa
 
 	wasOffline := !device.IsOnline()
 	device.UpdateLastSeen()
+	device.Mu.Lock()
 	device.RSSI = adv.RSSI
+	device.Source = adv.SourceID
+	device.Mu.Unlock()
 	if adv.Name != "" {
 		device.Name = adv.Name
 	}
 
 	// ✅ Всегда публикуем online статус при получении данных (асинхронно, чтобы не блокировать BLE обработчик)
 	p.logger.Debug().Str("mac", mac).Msg("Publishing online status for active device")
-	go func(macAddr string, lastSeen time.Time) {
-		if err := p.publishDeviceStatus(macAddr, "online", lastSeen); err != nil {
+	go func(macAddr string, lastSeen time.Time, source string) {
+		if err := p.publishDeviceStatus(macAddr, "online", lastSeen, source); err != nil {
 			p.logger.Error().Err(err).Str("mac", macAddr).Msg("Failed to publish online status")
 		}
-	}(mac, device.GetLastSeen())
+	}(mac, device.GetLastSeen(), adv.SourceID)
 
 	// Сбрасываем флаг отправки оффлайн статуса когда устройство вернулось онлайн
 	p.mu.Lock()
@@ -1077,6 +1084,8 @@ func (p *Publisher) publishDeviceOffline(mac string, device *types.Device) error
 // Если force=true, публикация выполняется независимо от хэша.
 // Возвращает true если был опубликован новый статус, false если ничего не изменилось.
 func (p *Publisher) publishBleStatus(force bool) (bool, error) {
+	p.statusMu.Lock()
+	defer p.statusMu.Unlock()
 	base := p.config.MQTTPrefix
 	topic := fmt.Sprintf("%s/status/ble", base)
 
@@ -1086,6 +1095,9 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 	status.PermitJoin = p.permitJoin
 	status.Version = p.version
 	status.Timestamp = time.Now().Unix()
+	if p.sourceStatus != nil {
+		status.Sources = p.sourceStatus()
+	}
 
 	// Используем KnownDevicesOrder для сохранения порядка из config.json
 	for _, mac := range p.config.KnownDevicesOrder {
@@ -1116,6 +1128,10 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 			}
 		}
 
+		if p.deviceLinks != nil {
+			statusDevice.Links = p.deviceLinks(mac)
+		}
+
 		status.Devices = append(status.Devices, statusDevice)
 	}
 
@@ -1125,10 +1141,14 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 		Devices    []types.BleStatusDevice `json:"devices"`
 		PermitJoin bool                    `json:"permitJoin"`
 		Names      bool                    `json:"names"`
+		Sources    string                  `json:"sources"`
 	}{
-		Devices:    status.Devices,
+		Devices:    linkSignature(status.Devices),
 		PermitJoin: status.PermitJoin,
 		Names:      status.Names,
+		// Counters of the sources change all the time; only their state
+		// makes the status worth publishing.
+		Sources: source.StateSignature(status.Sources),
 	}
 	hashBytes, err := json.Marshal(hashSource)
 	if err != nil {
@@ -1159,6 +1179,40 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 		Msg("BLE status published")
 
 	return true, nil
+}
+
+// SetSourceStatus sets the function that lists the advertisement sources for
+// the "sources" field of status/ble. Call it before the sources start.
+func (p *Publisher) SetSourceStatus(fn func() []types.SourceStatus) {
+	p.statusMu.Lock()
+	p.sourceStatus = fn
+	p.statusMu.Unlock()
+}
+
+// SetDeviceLinks sets the function that lists, for a device, the sources
+// hearing it and their RSSI (the "links" field of status/ble devices).
+func (p *Publisher) SetDeviceLinks(fn func(mac string) map[string]int) {
+	p.statusMu.Lock()
+	p.deviceLinks = fn
+	p.statusMu.Unlock()
+}
+
+// linkSignature returns a copy of devices whose link RSSI values are zeroed:
+// a changed set of sources is worth publishing at once, a changed RSSI only
+// with the periodic republish.
+func linkSignature(devices []types.BleStatusDevice) []types.BleStatusDevice {
+	out := make([]types.BleStatusDevice, len(devices))
+	for i, d := range devices {
+		if d.Links != nil {
+			links := make(map[string]int, len(d.Links))
+			for id := range d.Links {
+				links[id] = 0
+			}
+			d.Links = links
+		}
+		out[i] = d
+	}
+	return out
 }
 
 // PublishBleStatusIfChanged — публикация BLE статуса если произошли изменения
@@ -1220,13 +1274,18 @@ func (p *Publisher) PublishEvent(eventType string, payload interface{}) error {
 }
 
 // publishDeviceStatus — публикация статуса устройства (online/offline)
-func (p *Publisher) publishDeviceStatus(mac string, status string, lastSeen time.Time) error {
+// source (the best source of the device) is added when known. The RSSI is not
+// repeated here: it is published once, as the "rssi" expose of the device.
+func (p *Publisher) publishDeviceStatus(mac string, status string, lastSeen time.Time, source string) error {
 	topicName := p.config.GetDeviceTopicName(mac)
 	topic := fmt.Sprintf("%s/device/ble/%s", p.config.MQTTPrefix, topicName)
 
 	payload := map[string]interface{}{
 		"lastSeen": lastSeen.Unix(),
 		"status":   status,
+	}
+	if source != "" {
+		payload["source"] = source
 	}
 
 	payloadBytes, _ := json.Marshal(payload)
@@ -1279,7 +1338,7 @@ func (p *Publisher) CheckOfflineDevices() {
 					Int("timeout", timeout).
 					Msg("Device went offline (timeout)")
 
-				if err := p.publishDeviceStatus(mac, "offline", lastSeen); err != nil {
+				if err := p.publishDeviceStatus(mac, "offline", lastSeen, ""); err != nil {
 					p.logger.Error().Err(err).Str("mac", mac).Msg("Failed to publish offline status")
 				} else {
 					p.mu.Lock()

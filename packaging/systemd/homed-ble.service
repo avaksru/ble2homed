@@ -1,0 +1,16 @@
+[Unit]
+Description=HOMEd BLE service (ble2homed)
+Documentation=https://github.com/avaksru/ble2homed
+After=network-online.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Raw HCI access needs root (or CAP_NET_RAW and CAP_NET_ADMIN).
+ExecStart=/usr/bin/homed-ble -config /etc/homed/homed-ble.conf
+Restart=always
+RestartSec=5
+SyslogIdentifier=homed-ble
+
+[Install]
+WantedBy=multi-user.target

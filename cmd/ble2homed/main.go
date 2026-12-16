@@ -15,9 +15,12 @@ import (
 	"github.com/avaksru/ble2homed/internal/ble"
 	"github.com/avaksru/ble2homed/internal/config"
 	"github.com/avaksru/ble2homed/internal/discovery"
+	"github.com/avaksru/ble2homed/internal/esphome"
 	"github.com/avaksru/ble2homed/internal/history"
 	"github.com/avaksru/ble2homed/internal/mqtt"
 	"github.com/avaksru/ble2homed/internal/parser"
+	"github.com/avaksru/ble2homed/internal/proxydiscovery"
+	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/internal/web"
 	"github.com/avaksru/ble2homed/pkg/types"
 	"github.com/rs/zerolog"
@@ -177,22 +180,19 @@ func run(ctx context.Context, cfg *types.Config) error {
 		}
 	}
 
-	// 6. Создаем BLE сканер
-	scanner, err := ble.NewScanner(&cfg.BLE, log.Logger)
+	// 6. Create the advertisement sources: the local BLE adapter (unless
+	// disabled) and the configured ESPHome Bluetooth proxies.
+	sources, err := makeSources(cfg, newLocalSource)
 	if err != nil {
-		return fmt.Errorf("failed to create BLE scanner: %w", err)
+		return err
 	}
+	monitor := source.NewMonitor(sources)
+	merger := source.NewMerger(source.MergerConfig{})
+	publisher.SetSourceStatus(monitor.Snapshot)
+	publisher.SetDeviceLinks(merger.Links)
 
 	// Обработчик advertising данных
-	scanner.SetAdvertisementHandler(func(adv types.Advertisement) {
-		// Фильтр: если permitJoin = false, парсим только из базы известных устройств
-		if !publisher.ShouldProcessAdvertisement(adv.Addr) {
-			log.Debug().
-				Str("mac", adv.Addr).
-				Msg("Skipping unknown device (permitJoin=false)")
-			return
-		}
-
+	handleAdv := func(adv types.Advertisement) {
 		// Автообнаружение брелков iTAG (только при включенном permitJoin)
 		isITAG := parser.IsITAGAdvertisement(adv, cfg.BLE.ITAGNames)
 
@@ -245,13 +245,82 @@ func run(ctx context.Context, cfg *types.Config) error {
 		if exists {
 			hadiscovery.PublishDiscovery(device)
 		}
-	})
-
-	// Запускаем BLE сканер
-	if err := scanner.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start BLE scanner: %w", err)
 	}
-	defer scanner.Stop()
+
+	// Запускаем BLE сканер и обработку реклам
+	// The handler was written for a single scanner; sources run in parallel,
+	// so their advertisements are processed one at a time.
+	var handleMu sync.Mutex
+	// Copies of one advertisement received by several sources are processed
+	// once, attributed to the source that hears the device best.
+	handle := func(adv types.Advertisement) {
+		handleMu.Lock()
+		defer handleMu.Unlock()
+		// Фильтр: если permitJoin = false, парсим только из базы известных устройств
+		if !publisher.ShouldProcessAdvertisement(adv.Addr) {
+			log.Debug().
+				Str("mac", adv.Addr).
+				Msg("Skipping unknown device (permitJoin=false)")
+			return
+		}
+		if !merger.Accept(&adv) {
+			return
+		}
+		handleAdv(adv)
+	}
+
+	// A proxy that connects or disconnects updates status/ble at once.
+	sourceStateChanged := func() {
+		if monitor.Changed() {
+			publisher.PublishBleStatusIfChanged()
+		}
+	}
+	for _, src := range sources {
+		if n, ok := src.(source.StateNotifier); ok {
+			n.OnStateChange(sourceStateChanged)
+		}
+	}
+
+	// Start every source; each feeds its own processing loop. Proxies are
+	// unavailable at times, so only a failure to start is fatal here.
+	for i, src := range sources {
+		if err := src.Start(ctx); err != nil {
+			stopSources(sources)
+			return fmt.Errorf("failed to start advertisement source %s: %w", src.ID(), err)
+		}
+		go source.Run(ctx, src, log.Logger, func(adv types.Advertisement) {
+			monitor.Observe(i)
+			handle(adv)
+		})
+	}
+	defer stopSources(sources)
+
+	// Proxies found over mDNS are added and removed while running.
+	if cfg.Discovery.MDNS {
+		manager := newDiscoveryManager(cfg, sources, func(p proxydiscovery.Proxy) {
+			if n, ok := p.(source.StateNotifier); ok {
+				n.OnStateChange(sourceStateChanged)
+			}
+			observe := monitor.Add(p)
+			if err := p.Start(ctx); err != nil {
+				log.Error().Err(err).Str("source", p.ID()).Msg("Failed to start discovered source")
+			}
+			go source.Run(ctx, p, log.Logger, func(adv types.Advertisement) {
+				observe()
+				handle(adv)
+			})
+			sourceStateChanged()
+		}, func(p proxydiscovery.Proxy) {
+			monitor.Remove(p)
+			p.Stop()
+			sourceStateChanged()
+		})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			manager.Run(ctx)
+		}()
+	}
 
 	// 7. Запускаем веб-сервер
 	webServer := web.NewServer(&cfg.Web, publisher, log.Logger)
@@ -267,7 +336,7 @@ func run(ctx context.Context, cfg *types.Config) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		periodicTasks(ctx, publisher, hadiscovery, historyManager, cfg)
+		periodicTasks(ctx, publisher, hadiscovery, historyManager, monitor)
 	}()
 
 	log.Info().Msg("ble2homed is running")
@@ -275,8 +344,81 @@ func run(ctx context.Context, cfg *types.Config) error {
 	return nil
 }
 
+// newLocalSource opens the local adapter; tests replace it.
+func newLocalSource(cfg *types.BLEConfig) (source.Source, error) {
+	return ble.NewLocalSource(cfg, log.Logger)
+}
+
+// makeSources builds the advertisement sources from the configuration. The
+// local adapter is created unless "ble": {"enabled": false} is set; when it
+// is not available but ESPHome proxies are configured, a warning is logged
+// instead of failing, as on a router without a Bluetooth adapter. With
+// "enabled": false the adapter is not touched at all.
+func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Source, error)) ([]source.Source, error) {
+	var sources []source.Source
+	if cfg.LocalAdapterEnabled() {
+		local, err := newLocal(&cfg.BLE)
+		if err != nil {
+			if len(cfg.Sources) == 0 && !cfg.Discovery.MDNS {
+				return nil, fmt.Errorf("failed to create BLE scanner: %w", err)
+			}
+			log.Warn().Err(err).Msg("Local BLE adapter is not available, using only ESPHome proxies")
+		} else {
+			sources = append(sources, local)
+		}
+	}
+	for i := range cfg.Sources {
+		proxy, err := esphome.New(&cfg.Sources[i], log.Logger,
+			esphome.WithClientInfo("ble2homed "+version))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create ESPHome source: %w", err)
+		}
+		sources = append(sources, proxy)
+	}
+	if len(sources) == 0 && !cfg.Discovery.MDNS {
+		return nil, errors.New("no advertisement sources: configure \"sources\", \"discovery\" or enable the local adapter")
+	}
+	return sources, nil
+}
+
+// newDiscoveryManager creates the mDNS discovery of ESPHome proxies; the
+// configured proxies among sources are not added twice.
+func newDiscoveryManager(cfg *types.Config, sources []source.Source, add, remove func(proxydiscovery.Proxy)) *proxydiscovery.Manager {
+	var static []proxydiscovery.Static
+	for _, src := range sources {
+		if s, ok := src.(proxydiscovery.Static); ok {
+			static = append(static, s)
+		}
+	}
+	logger := log.Logger.With().Str("component", "mdns").Logger()
+	log.Info().Strs("interfaces", cfg.Discovery.Interfaces).Int("interval", cfg.Discovery.Interval).
+		Msg("mDNS discovery of ESPHome Bluetooth proxies is on")
+	return proxydiscovery.New(proxydiscovery.Options{
+		Config:  cfg.Discovery,
+		Browser: &proxydiscovery.MDNSBrowser{Interfaces: cfg.Discovery.Interfaces, Logger: logger},
+		Factory: func(c types.ESPHomeSourceConfig, failure error) (proxydiscovery.Proxy, error) {
+			opts := []esphome.Option{esphome.WithClientInfo("ble2homed " + version), esphome.WithDiscovered()}
+			if failure != nil {
+				opts = append(opts, esphome.WithFailure(failure))
+			}
+			return esphome.New(&c, log.Logger, opts...)
+		},
+		Static: static,
+		Add:    add,
+		Remove: remove,
+		Logger: logger,
+	})
+}
+
+// stopSources stops the sources that were created.
+func stopSources(sources []source.Source) {
+	for _, src := range sources {
+		src.Stop()
+	}
+}
+
 // periodicTasks — периодические задачи
-func periodicTasks(ctx context.Context, publisher *mqtt.Publisher, hadiscovery *discovery.Discovery, historyManager *history.Manager, cfg *types.Config) {
+func periodicTasks(ctx context.Context, publisher *mqtt.Publisher, hadiscovery *discovery.Discovery, historyManager *history.Manager, monitor *source.Monitor) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
@@ -288,6 +430,10 @@ func periodicTasks(ctx context.Context, publisher *mqtt.Publisher, hadiscovery *
 
 	cleanupTicker := time.NewTicker(1 * time.Hour)
 	defer cleanupTicker.Stop()
+
+	// The local adapter does not report its state changes; poll it.
+	sourceTicker := time.NewTicker(15 * time.Second)
+	defer sourceTicker.Stop()
 
 	for {
 		select {
@@ -304,8 +450,14 @@ func periodicTasks(ctx context.Context, publisher *mqtt.Publisher, hadiscovery *
 			publisher.CheckOfflineDevices()
 
 		case <-bleStatusTicker.C:
-			// Публикация BLE статуса (только если изменилось)
-			publisher.PublishBleStatusIfChanged()
+			// Republished every minute so that the advertisement rates of
+			// the sources stay current.
+			publisher.PublishBleStatusNow()
+
+		case <-sourceTicker.C:
+			if monitor.Changed() {
+				publisher.PublishBleStatusIfChanged()
+			}
 
 		case <-historyTicker.C:
 			// Публикация исторических данных

@@ -1,0 +1,8 @@
+# build outputs
+/cmd/ble2homed/ble2homed
+/cmd/ble2homed/homed-ble
+*.exe
+/ble2homed
+/ble2homed-*
+/homed-ble
+*.tar.gz

@@ -1,6 +1,8 @@
 package types
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -115,5 +117,35 @@ func TestDeviceFlatMapsRepeatedTemperatures(t *testing.T) {
 	}
 	if !exposeByProperty["temperature"] || !exposeByProperty["temperature_2"] {
 		t.Errorf("repeated temperatures missing from exposes: %v", exposeByProperty)
+	}
+}
+
+func TestFDFlatSource(t *testing.T) {
+	d := NewDevice("aa:bb:cc:dd:ee:ff")
+	if _, ok := d.GetFDFlat()["source"]; ok {
+		t.Error("source is published before it is known")
+	}
+	d.RSSI, d.Source = -61, "kitchen-proxy"
+	fd := d.GetFDFlat()
+	if fd["source"] != "kitchen-proxy" || fd["rssi"] != -61 {
+		t.Errorf("fd = %v", fd)
+	}
+}
+
+func TestBleStatusSourcesJSON(t *testing.T) {
+	b, err := json.Marshal(BleStatus{Devices: []BleStatusDevice{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "sources") {
+		t.Errorf("empty source list is published: %s", b)
+	}
+	b, err = json.Marshal(BleStatus{Sources: []SourceStatus{{ID: "local", Type: SourceTypeLocal, Online: true, Rate: 2.5}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"sources":[{"id":"local","type":"local","online":true,"rate":2.5,"total":0}]`
+	if !strings.Contains(string(b), want) {
+		t.Errorf("status = %s, want it to contain %s", b, want)
 	}
 }

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stop and disable the service before the files are removed.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+/etc/init.d/homed-ble stop 2>/dev/null
+/etc/init.d/homed-ble disable 2>/dev/null
+exit 0

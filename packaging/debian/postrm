@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+fi
+for d in /usr/share/homed-web/plugin/html/ble /usr/share/homed-web/plugin/html /usr/share/homed-web/plugin/js /usr/share/homed-web/plugin; do
+	rmdir "$d" 2>/dev/null || true
+done
+exit 0

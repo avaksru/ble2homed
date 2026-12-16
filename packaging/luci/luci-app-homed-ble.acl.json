@@ -1,0 +1,16 @@
+{
+  "luci-app-homed-ble":
+  {
+    "description": "Grant access to /etc/homed/homed-ble.conf",
+    "read":
+    {
+      "file": {"/etc/homed/homed-ble.conf": ["read"]},
+      "ubus": {"file": ["read"]}
+    },
+    "write":
+    {
+      "file": {"/etc/homed/homed-ble.conf": ["write"]},
+      "ubus": {"file": ["write"]}
+    }
+  }
+}

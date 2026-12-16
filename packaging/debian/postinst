@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload
+	systemctl enable homed-ble.service
+	systemctl restart homed-ble.service || true
+fi
+exit 0

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"github.com/avaksru/ble2homed/internal/esphome"
 	"github.com/avaksru/ble2homed/pkg/types"
 	"gopkg.in/yaml.v3"
 )
@@ -210,6 +212,43 @@ func validateConfig(config *types.Config) error {
 		config.History.Intervals = []string{"1m", "10m", "1h", "24h", "7d"}
 	}
 
+	if err := validateSources(config.Sources); err != nil {
+		return err
+	}
+	if err := config.Discovery.Normalize(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// validateSources fills in the defaults of the ESPHome proxy sources and
+// checks that they stay distinguishable: every explicitly named source has
+// its own ID and no address is listed twice.
+func validateSources(sources []types.ESPHomeSourceConfig) error {
+	names, addrs := map[string]bool{}, map[string]bool{}
+	for i := range sources {
+		s := &sources[i]
+		if err := s.Normalize(); err != nil {
+			return fmt.Errorf("sources[%d]: %w", i, err)
+		}
+		addr := strings.ToLower(s.Host) + ":" + strconv.Itoa(s.Port)
+		if addrs[addr] {
+			return fmt.Errorf("sources[%d]: %s is listed more than once", i, addr)
+		}
+		addrs[addr] = true
+		if s.Name == "" {
+			continue
+		}
+		id := esphome.SourceID(s.Name)
+		if id == "" {
+			return fmt.Errorf("sources[%d]: name %q has no usable characters", i, s.Name)
+		}
+		if names[id] {
+			return fmt.Errorf("sources[%d]: name %q is used by another source", i, s.Name)
+		}
+		names[id] = true
+	}
 	return nil
 }
 

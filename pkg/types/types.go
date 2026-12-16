@@ -1,6 +1,10 @@
 package types
 
 import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +46,12 @@ type Config struct {
 	Web                WebConfig               `yaml:"web" json:"web"`
 	Log                LogConfig               `yaml:"log" json:"log"`
 	HomeAssistant      HomeAssistantConfig     `yaml:"homeassistant" json:"homeassistant"`
+
+	// Sources are ESPHome Bluetooth proxies; the local adapter is used in
+	// addition to them unless BLE.Enabled is false.
+	Sources []ESPHomeSourceConfig `yaml:"sources" json:"sources"`
+	// Discovery finds more ESPHome Bluetooth proxies on the network.
+	Discovery DiscoveryConfig `yaml:"discovery" json:"discovery"`
 }
 
 // KnownDevice — информация об известном устройстве
@@ -87,7 +97,167 @@ type BLEConfig struct {
 	DisableIBeacon          bool `yaml:"disable_ibeacon" json:"disable_ibeacon"`
 	DisableJSONParsing      bool `yaml:"disable_json_parsing" json:"disable_json_parsing"`
 	DisableManufacturerRaw  bool `yaml:"disable_manufacturer_raw" json:"disable_manufacturer_raw"`
+
+	// Enabled turns the local adapter off when set to false. nil (the key is
+	// absent) keeps it on, so existing configurations scan as before.
+	Enabled *bool `yaml:"enabled" json:"enabled"`
 }
+
+// Defaults and limits of an ESPHome proxy source.
+const (
+	ESPHomeDefaultPort      = 6053
+	ESPHomeDefaultKeepalive = 20 // seconds
+	ESPHomeMinKeepalive     = 5  // seconds
+	ESPHomeMaxKeepalive     = 3600
+
+	// noiseKeySize is the length of the key of the encrypted native API.
+	noiseKeySize = 32
+)
+
+// ESPHomeSourceConfig is one ESPHome Bluetooth proxy as an advertisement
+// source, connected over the native API (plaintext or Noise-encrypted).
+type ESPHomeSourceConfig struct {
+	Host string `yaml:"host" json:"host"` // IP address or host name
+	Port int    `yaml:"port" json:"port"` // default ESPHomeDefaultPort
+	Name string `yaml:"name" json:"name"` // source ID; defaults to the device name
+	// Keepalive is the ping interval in seconds; 0 means ESPHomeDefaultKeepalive.
+	Keepalive int `yaml:"keepalive" json:"keepalive"`
+	// PassiveScan leaves the proxy's scanner in passive mode instead of
+	// asking for active scanning (which also collects scan responses).
+	PassiveScan bool `yaml:"passive_scan" json:"passive_scan"`
+	// Key is the base64 encryption key of the device (the `key` of its
+	// `api.encryption` in ESPHome). A source without a key connects in
+	// plaintext.
+	Key string `yaml:"key" json:"key"`
+}
+
+// Defaults of the proxy discovery, in seconds.
+const (
+	DiscoveryDefaultInterval    = 60
+	DiscoveryMinInterval        = 10
+	DiscoveryDefaultForgetAfter = 3600
+)
+
+// DiscoveryConfig turns on the automatic discovery of ESPHome Bluetooth
+// proxies over mDNS (_esphomelib._tcp). Every device found is tried as a
+// source; devices that turn out not to be Bluetooth proxies are left alone.
+type DiscoveryConfig struct {
+	MDNS bool `yaml:"mdns" json:"mdns"`
+	// Interfaces are the network interfaces the queries are sent on; empty
+	// means the interface the system picks for multicast.
+	Interfaces []string `yaml:"interfaces" json:"interfaces"`
+	// Interval between two mDNS queries, in seconds.
+	Interval int `yaml:"interval" json:"interval"`
+	// ForgetAfter removes a discovered source that is offline and has not
+	// answered mDNS for this many seconds; -1 keeps it until a restart.
+	ForgetAfter int `yaml:"forget_after" json:"forget_after"`
+	// Include and Exclude are shell patterns (path.Match, case-insensitive)
+	// matched against the mDNS name of a device; an empty Include allows all.
+	Include []string `yaml:"include" json:"include"`
+	Exclude []string `yaml:"exclude" json:"exclude"`
+	// Keys are the base64 API encryption keys of the devices that use
+	// one, by mDNS name, friendly name or MAC address.
+	Keys map[string]string `yaml:"keys" json:"keys"`
+	// PassiveScan and Keepalive apply to every discovered source like the
+	// fields of the same name in a static source.
+	PassiveScan bool `yaml:"passive_scan" json:"passive_scan"`
+	Keepalive   int  `yaml:"keepalive" json:"keepalive"`
+}
+
+// Normalize fills in the defaults and validates the discovery settings.
+// The error never quotes a key.
+func (c *DiscoveryConfig) Normalize() error {
+	if !c.MDNS {
+		return nil
+	}
+	if c.Interval == 0 {
+		c.Interval = DiscoveryDefaultInterval
+	}
+	if c.Interval < DiscoveryMinInterval {
+		return fmt.Errorf("discovery: interval %d is below %d seconds", c.Interval, DiscoveryMinInterval)
+	}
+	if c.ForgetAfter == 0 {
+		c.ForgetAfter = DiscoveryDefaultForgetAfter
+	}
+	if c.ForgetAfter < -1 {
+		return fmt.Errorf("discovery: forget_after %d is invalid (seconds, or -1 to keep)", c.ForgetAfter)
+	}
+	for _, p := range append(append([]string{}, c.Include...), c.Exclude...) {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("discovery: bad pattern %q", p)
+		}
+	}
+	if c.Keepalive != 0 && (c.Keepalive < ESPHomeMinKeepalive || c.Keepalive > ESPHomeMaxKeepalive) {
+		return fmt.Errorf("discovery: keepalive %d is out of range %d-%d seconds",
+			c.Keepalive, ESPHomeMinKeepalive, ESPHomeMaxKeepalive)
+	}
+	for name, key := range c.Keys {
+		if _, err := (ESPHomeSourceConfig{Key: strings.TrimSpace(key)}).EncryptionKey(); err != nil {
+			return fmt.Errorf("discovery: key of %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Normalize trims the fields, fills in the defaults and validates the entry.
+func (c *ESPHomeSourceConfig) Normalize() error {
+	c.Host = strings.TrimSpace(c.Host)
+	c.Name = strings.TrimSpace(c.Name)
+	c.Key = strings.TrimSpace(c.Key)
+	if c.Host == "" {
+		return errors.New("esphome source: host is required")
+	}
+	if _, err := c.EncryptionKey(); err != nil {
+		return fmt.Errorf("esphome source %q: %w", c.Host, err)
+	}
+	if strings.ContainsAny(c.Host, " \t") {
+		return fmt.Errorf("esphome source %q: invalid host", c.Host)
+	}
+	if c.Port == 0 {
+		c.Port = ESPHomeDefaultPort
+	}
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("esphome source %q: port %d is out of range 1-65535", c.Host, c.Port)
+	}
+	if c.Keepalive == 0 {
+		c.Keepalive = ESPHomeDefaultKeepalive
+	}
+	if c.Keepalive < ESPHomeMinKeepalive || c.Keepalive > ESPHomeMaxKeepalive {
+		return fmt.Errorf("esphome source %q: keepalive %d is out of range %d-%d seconds",
+			c.Host, c.Keepalive, ESPHomeMinKeepalive, ESPHomeMaxKeepalive)
+	}
+	return nil
+}
+
+// EncryptionKey decodes Key into the 32 bytes the Noise handshake uses.
+// A source without a key returns a nil key and no error. The error never
+// quotes the key.
+func (c ESPHomeSourceConfig) EncryptionKey() ([]byte, error) {
+	if c.Key == "" {
+		return nil, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(c.Key)
+	if err != nil {
+		// The key is also accepted without its padding.
+		key, err = base64.RawStdEncoding.DecodeString(c.Key)
+	}
+	if err != nil {
+		return nil, errors.New("key is not valid base64")
+	}
+	if len(key) != noiseKeySize {
+		return nil, fmt.Errorf("key decodes to %d bytes, want %d", len(key), noiseKeySize)
+	}
+	return key, nil
+}
+
+// PingInterval returns the keep-alive interval (the time between pings).
+func (c ESPHomeSourceConfig) PingInterval() time.Duration {
+	return time.Duration(c.Keepalive) * time.Second
+}
+
+// LocalAdapterEnabled reports whether the local BLE adapter is used. It is on
+// unless the configuration sets "ble": {"enabled": false}.
+func (c *Config) LocalAdapterEnabled() bool { return c.BLE.Enabled == nil || *c.BLE.Enabled }
 
 // PublishConfig — настройки публикации
 type PublishConfig struct {
@@ -129,6 +299,7 @@ type Device struct {
 	MAC          string                 `json:"mac"`
 	Name         string                 `json:"name,omitempty"`
 	RSSI         int                    `json:"rssi"`
+	Source       string                 `json:"source,omitempty"` // ID of the source that reports the device best
 	LastSeen     time.Time              `json:"last_seen"`
 	Online       bool                   `json:"online"`
 	Battery      *int                   `json:"battery,omitempty"`
@@ -155,7 +326,20 @@ type ParsedValue struct {
 	Timestamp time.Time   `json:"timestamp"`
 }
 
-// Advertisement — данные из BLE advertising
+// AddrType — тип BLE-адреса устройства
+type AddrType uint8
+
+const (
+	AddrPublic AddrType = iota // публичный адрес (по умолчанию)
+	AddrRandom                 // случайный (random static / private)
+)
+
+// Advertisement — данные из BLE advertising.
+//
+// Источник заполняет либо разобранные поля (Name, Manufacturer, ServiceData),
+// как LocalSource через BlueZ, либо Raw — сырые AD-структуры (до 62 байт:
+// advertising + scan response), из которых поля восстанавливает
+// internal/advdata.
 type Advertisement struct {
 	Addr         string
 	Name         string
@@ -163,6 +347,11 @@ type Advertisement struct {
 	Manufacturer []byte
 	ServiceData  []ServiceData
 	Services     []string
+
+	AddrType AddrType  // тип адреса
+	Raw      []byte    // сырые AD-структуры, nil если источник их не даёт
+	SourceID string    // идентификатор источника ("local", имя прокси)
+	Time     time.Time // время приёма пакета источником
 }
 
 // ServiceData — данные сервиса из advertising
@@ -208,6 +397,9 @@ type BleStatusDevice struct {
 	Options     map[string]ExposeOption `json:"options,omitempty"`
 	Real        bool              `json:"real"`
 	Last        int64             `json:"last"`
+	// Links lists the sources that hear the device and the averaged RSSI
+	// each of them reports (dBm); the homed-web map draws them.
+	Links map[string]int `json:"links,omitempty"`
 }
 
 // BleStatus — информация обо всех устройствах для топика status/ble
@@ -217,6 +409,37 @@ type BleStatus struct {
 	PermitJoin bool              `json:"permitJoin"`
 	Timestamp  int64             `json:"timestamp"`
 	Version    string            `json:"version"`
+	// Sources lists the advertisement sources (local adapter, proxies).
+	Sources []SourceStatus `json:"sources,omitempty"`
+}
+
+// Advertisement source types reported in SourceStatus.Type.
+const (
+	SourceTypeLocal   = "local"
+	SourceTypeESPHome = "esphome"
+)
+
+// SourceStatus describes one advertisement source in status/ble.
+type SourceStatus struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`           // SourceTypeLocal or SourceTypeESPHome
+	Online bool   `json:"online"`         // connected (proxy) or scanning (adapter)
+	Host   string `json:"host,omitempty"` // proxy address
+	// Name, Version, Model and FeatureFlags come from the proxy's DeviceInfo.
+	Name         string `json:"name,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Model        string `json:"model,omitempty"`
+	FeatureFlags uint32 `json:"featureFlags,omitempty"`
+	Encrypted    bool   `json:"encrypted,omitempty"` // Noise transport
+	// Rate is the number of advertisements per second received from the
+	// source over the last measurement interval, before deduplication.
+	Rate      float64 `json:"rate"`
+	Total     uint64  `json:"total"`              // advertisements received since start
+	LastSeen  int64   `json:"lastSeen,omitempty"` // Unix time of the last advertisement
+	Since     int64   `json:"since,omitempty"`    // Unix time of the last state change
+	LastError string  `json:"lastError,omitempty"`
+	// Discovered marks a proxy found over mDNS rather than configured.
+	Discovered bool `json:"discovered,omitempty"`
 }
 
 type ExposeCommon struct {
@@ -331,6 +554,9 @@ func (d *Device) GetFDFlat() map[string]interface{} {
 	result := make(map[string]interface{})
 	result["rssi"] = d.RSSI
 	result["last"] = d.LastSeen.Unix()
+	if d.Source != "" {
+		result["source"] = d.Source
+	}
 
 	if d.Battery != nil {
 		result["battery"] = *d.Battery

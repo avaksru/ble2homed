@@ -1,257 +1,387 @@
 #!/bin/sh
-set -e
+# Install, update or remove homed-ble (ble2homed) on Linux (systemd) and OpenWrt (procd).
+#
+#   install.sh [install|uninstall] [options]
+#
+# Options (or environment variables):
+#   --repo OWNER/NAME   GitHub repository with the releases   (REPO, default avaksru/ble2homed)
+#   --version VERSION   latest, nightly or a release tag       (VERSION, default latest)
+#   --no-start          install but do not start the service
+#   --purge             uninstall: also remove /etc/homed/homed-ble.conf
+#   --force             install even if homed-ble is installed as an .ipk/.deb package
+#
+# Examples:
+#   curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
+#   curl -fsSL .../install.sh | sh -s -- --version nightly
+#   sh install.sh uninstall
+#
+# The binary goes to /usr/bin/homed-ble, the configuration to
+# /etc/homed/homed-ble.conf (an existing one is never overwritten) and the
+# homed-web plugin to /usr/share/homed-web/plugin when homed-web is installed.
+# On OpenWrt 25.12+ (apk instead of opkg) the release's .apk package is
+# installed with apk instead (uninstall: apk del).
+# Downloads are checked against the release's SHA256SUMS.
+set -eu
 
-# Скрипт установки homed-ble для Linux и OpenWrt
-# Версия: 1.1
+APP=homed-ble
+REPO=${REPO:-avaksru/ble2homed}
+VERSION=${VERSION:-latest}
+BIN=/usr/bin/$APP
+CONF_DIR=/etc/homed
+CONF=$CONF_DIR/$APP.conf
+WEB_DIR=/usr/share/homed-web
+UNIT=/etc/systemd/system/$APP.service
+INIT=/etc/init.d/$APP
+ACTION=install
+START=1
+PURGE=0
+FORCE=0
+TMP=""
 
-APP_NAME="homed-ble"
-REPO="avaksru/ble2homed"
-BIN_DEST_LINUX="/usr/bin/$APP_NAME"
-BIN_DEST_OPENWRT="/usr/bin/$APP_NAME"
-CONF_DEST="/etc/homed/$APP_NAME.conf"
-SYSTEMD_SERVICE="/etc/systemd/system/$APP_NAME.service"
-OPENWRT_INIT="/etc/init.d/$APP_NAME"
+info() { printf '%s\n' "$*"; }
+warn() { printf 'Warning: %s\n' "$*" >&2; }
+die() {
+	printf 'Error: %s\n' "$*" >&2
+	exit 1
+}
+cleanup() { [ -z "$TMP" ] || rm -rf "$TMP"; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
-echo "🚀 Начинаем установку $APP_NAME"
+usage() {
+	sed -n '2,21p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//' || true
+	exit "${1:-0}"
+}
 
-# Проверка необходимых утилит
-if ! command -v curl >/dev/null 2>&1; then
-    echo "❌ Утилита curl не найдена"
-    if command -v opkg >/dev/null 2>&1; then
-        echo "💡 Установите командой:"
-        echo "   opkg update && opkg install curl ca-certificates"
-    fi
-    exit 1
-fi
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	install | uninstall) ACTION=$1 ;;
+	--repo)
+		[ "$#" -ge 2 ] || die "--repo needs a value"
+		REPO=$2
+		shift
+		;;
+	--repo=*) REPO=${1#*=} ;;
+	--version)
+		[ "$#" -ge 2 ] || die "--version needs a value"
+		VERSION=$2
+		shift
+		;;
+	--version=*) VERSION=${1#*=} ;;
+	--no-start) START=0 ;;
+	--purge) PURGE=1 ;;
+	--force) FORCE=1 ;;
+	-h | --help) usage 0 ;;
+	*)
+		warn "unknown argument: $1"
+		usage 2
+		;;
+	esac
+	shift
+done
 
-# Проверка что curl поддерживает HTTPS
-if ! curl --version | grep -q "https"; then
-    echo "❌ В вашем варианте curl отсутствует поддержка HTTPS"
-    if command -v opkg >/dev/null 2>&1; then
-        echo "💡 Установите полную версию:"
-        echo "   opkg update && opkg install curl ca-certificates"
-    fi
-    exit 1
-fi
-
-# 1. Останавливаем службу если существует
-echo "⏹️  Останавливаем существующую службу..."
-if command -v systemctl >/dev/null 2>&1; then
-    if systemctl is-active --quiet $APP_NAME; then
-        systemctl stop $APP_NAME
-        echo "✅ Служба systemd остановлена"
-    fi
-elif [ -f $OPENWRT_INIT ]; then
-    if $OPENWRT_INIT running; then
-        $OPENWRT_INIT stop
-        echo "✅ Служба OpenWrt остановлена"
-    fi
-fi
-
-# 2. Останавливаем все запущенные процессы
-echo "⏹️  Завершаем запущенные процессы $APP_NAME..."
-if pgrep "$APP_NAME" >/dev/null 2>&1 || ps | grep -v grep | grep "$APP_NAME" >/dev/null 2>&1; then
-    killall $APP_NAME 2>/dev/null || true
-    sleep 1
-    if pgrep "$APP_NAME" >/dev/null 2>&1 || ps | grep -v grep | grep "$APP_NAME" >/dev/null 2>&1; then
-        killall -9 $APP_NAME 2>/dev/null || true
-    fi
-    echo "✅ Все процессы завершены"
-fi
-
-# 3. Определяем архитектуру системы
-echo "🔍 Определяем архитектуру системы..."
-ARCH=$(uname -m)
-case $ARCH in
-    x86_64|amd64)
-        BIN_ARCH="amd64"
-        ;;
-    aarch64|arm64)
-        BIN_ARCH="arm64"
-        ;;
-    armv7l|armv7)
-        BIN_ARCH="armv7"
-        ;;
-    armv6l|armv6)
-        BIN_ARCH="armv6"
-        ;;
-    i386|i686)
-        BIN_ARCH="386"
-        ;;
-    *)
-        echo "❌ Неизвестная архитектура: $ARCH"
-        exit 1
-        ;;
+case "$REPO" in
+*/*) ;;
+*) die "--repo must look like OWNER/NAME, got '$REPO'" ;;
 esac
 
-echo "✅ Обнаружена архитектура: $BIN_ARCH"
+[ "$(id -u)" = 0 ] || die "run as root (for example: curl ... | sudo sh)"
 
-# 4. Получаем последнюю версию релиза
-echo "🔍 Получаем последнюю версию..."
-LATEST_TAG=$(curl -s -f "https://api.github.com/repos/$REPO/releases/latest" | grep -o '"tag_name": ".*"' | cut -d'"' -f4)
-
-# Фоллбэк варианты
-if [ -z "$LATEST_TAG" ]; then
-    echo "⚠️  Пробуем версию nightly..."
-    LATEST_TAG="nightly"
-fi
-
-echo "✅ Используем версию: $LATEST_TAG"
-
-# 5. Скачиваем архив
-if [ "$LATEST_TAG" = "latest" ]; then
-    DOWNLOAD_URL="https://github.com/$REPO/releases/latest/download/ble2homed-linux-$BIN_ARCH.tar.gz"
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+	INIT_SYSTEM=systemd
+elif [ -f /etc/rc.common ]; then
+	INIT_SYSTEM=procd
 else
-    DOWNLOAD_URL="https://github.com/$REPO/releases/download/$LATEST_TAG/ble2homed-linux-$BIN_ARCH.tar.gz"
-fi
-echo "📥 Скачиваем $DOWNLOAD_URL"
-TEMP_DIR=$(mktemp -d)
-curl -L -k -f -o "$TEMP_DIR/archive.tar.gz" "$DOWNLOAD_URL" 2>/dev/null
-
-# Проверяем что файл скачался нормально
-FILESIZE=$(wc -c < "$TEMP_DIR/archive.tar.gz")
-if [ ! -s "$TEMP_DIR/archive.tar.gz" ] || [ $FILESIZE -lt 1000000 ]; then
-    echo "❌ Не удалось скачать архив"
-    echo "💡 Возможные причины:"
-    echo "   - В репозитории еще не создан релиз с бинарными файлами"
-    echo "   - Отсутствует интернет соединение"
-    echo "   - Ошибка доступа к GitHub"
-    rm -rf "$TEMP_DIR"
-    exit 1
+	INIT_SYSTEM=none
 fi
 
-# 6. Распаковываем
-echo "📦 Распаковываем архив..."
-tar -xzf "$TEMP_DIR/archive.tar.gz" -C "$TEMP_DIR"
+# fetch URL FILE
+fetch() {
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --retry 2 -o "$2" "$1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1"
+	else
+		die "neither curl nor wget is available (OpenWrt: opkg update && opkg install curl ca-bundle)"
+	fi
+}
 
-# 7. Копируем бинарный файл
-echo "📋 Копируем исполняемый файл..."
-BINARY_NAME=""
-EXPECTED_NAME="ble2homed-linux-$BIN_ARCH"
+# Release archive name suffix for this machine.
+detect_arch() {
+	m=$(uname -m)
+	case "$m" in
+	x86_64 | amd64) echo amd64 ;;
+	aarch64 | arm64) echo arm64 ;;
+	armv7* | armv8l) echo armv7 ;;
+	riscv64) echo riscv64 ;;
+	mips64*) echo mips64 ;;
+	ppc64le) echo ppc64le ;;
+	s390x) echo s390x ;;
+	mips*)
+		# uname -m says "mips" for both byte orders; read EI_DATA of an ELF binary.
+		e=$(dd if=/bin/busybox bs=1 skip=5 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+		[ -n "$e" ] || e=$(dd if=/bin/sh bs=1 skip=5 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+		case "$e" in
+		1) echo mipsle ;;
+		2) echo mips ;;
+		*) die "cannot detect the byte order of this MIPS system" ;;
+		esac
+		;;
+	*) die "unsupported architecture: $m (builds: amd64, arm64, armv7, mips, mipsle, mips64, riscv64, ppc64le, s390x)" ;;
+	esac
+}
 
-if [ -f "$TEMP_DIR/$EXPECTED_NAME" ]; then
-    BINARY_NAME="$EXPECTED_NAME"
-elif [ -f "$TEMP_DIR/ble2homed" ]; then
-    BINARY_NAME="ble2homed"
-elif [ -f "$TEMP_DIR/homed-ble" ]; then
-    BINARY_NAME="homed-ble"
-fi
+# Release tag for VERSION=latest: the newest non-prerelease release, else nightly.
+resolve_version() {
+	[ "$VERSION" = latest ] || {
+		echo "$VERSION"
+		return
+	}
+	if fetch "https://api.github.com/repos/$REPO/releases/latest" "$TMP/latest.json" 2>/dev/null; then
+		tag=$(tr ',' '\n' <"$TMP/latest.json" | sed -n 's/^[[:space:]{]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+		if [ -n "$tag" ]; then
+			echo "$tag"
+			return
+		fi
+	fi
+	warn "no release found in $REPO, using the nightly build"
+	echo nightly
+}
 
-if [ -n "$BINARY_NAME" ]; then
-    cp -f "$TEMP_DIR/$BINARY_NAME" "$BIN_DEST_LINUX"
-    chmod +x "$BIN_DEST_LINUX"
-    echo "✅ Бинарный файл установлен в $BIN_DEST_LINUX"
-else
-    echo "❌ Бинарный файл не найден в архиве"
-    echo "📝 Содержимое архива:"
-    ls -la "$TEMP_DIR/"
-    rm -rf "$TEMP_DIR"
-    exit 1
-fi
+service_stop() {
+	case "$INIT_SYSTEM" in
+	systemd) systemctl stop "$APP" 2>/dev/null || true ;;
+	procd) [ ! -x "$INIT" ] || "$INIT" stop 2>/dev/null || true ;;
+	esac
+}
 
-# 8. Копируем конфиг если он не существует
-echo "📋 Копируем конфигурацию..."
-mkdir -p /etc/homed
-if [ ! -f "$CONF_DEST" ]; then
-    if [ -f "$TEMP_DIR/homed-ble.conf" ]; then
-        cp "$TEMP_DIR/homed-ble.conf" "$CONF_DEST"
-        echo "✅ Конфигурация установлена в $CONF_DEST"
-    elif [ -f "$TEMP_DIR/config.yaml" ]; then
-        cp "$TEMP_DIR/config.yaml" "$CONF_DEST"
-        echo "✅ Конфигурация установлена в $CONF_DEST"
-    else
-        echo "⚠️  Файл конфигурации не найден в архиве"
-        echo "📝 Содержимое распакованного архива:"
-        ls -la "$TEMP_DIR/"
-    fi
-else
-    echo "ℹ️  Конфигурация уже существует, не перезаписываем"
-fi
+package_installed() {
+	if command -v opkg >/dev/null 2>&1 && opkg status "$APP" 2>/dev/null | grep -q '^Status:.* installed'; then
+		echo opkg
+	elif use_apk && apk info -e "$APP" >/dev/null 2>&1; then
+		echo apk
+	elif command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' "$APP" 2>/dev/null | grep -q 'ok installed'; then
+		echo dpkg
+	fi
+}
 
-# 8.1. Устанавливаем веб-интерфейс
-echo "🌐 Устанавливаем веб-интерфейс..."
-if [ -d "/usr/share/homed-web" ]; then
-    cp -r "$TEMP_DIR/homed-web/"* /usr/share/homed-web/
-    echo "✅ Веб-интерфейс установлен в /usr/share/homed-web"
-else
-    echo "ℹ️  Директория /usr/share/homed-web не найдена, пропускаем установку веб-интерфейса"
-fi
+# OpenWrt 25.12+ ships apk-tools v3 instead of opkg.
+use_apk() {
+	[ "$INIT_SYSTEM" = procd ] && [ -f /etc/apk/arch ] && command -v apk >/dev/null 2>&1 &&
+		! command -v opkg >/dev/null 2>&1
+}
 
-# 9. Устанавливаем службу
-if command -v systemctl >/dev/null 2>&1; then
-    echo "⚙️  Устанавливаем systemd службу..."
-    cat > $SYSTEMD_SERVICE << EOF
+# verify_sha256 <file> <name>: check <file> against $TMP/SHA256SUMS.
+verify_sha256() {
+	want=$(awk -v f="$2" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUMS")
+	[ -n "$want" ] || die "$2 is not listed in SHA256SUMS"
+	if command -v sha256sum >/dev/null 2>&1; then
+		got=$(sha256sum "$1" | awk '{ print $1 }')
+	else
+		got=$(openssl dgst -sha256 "$1" | awk '{ print $NF }')
+	fi
+	[ "$got" = "$want" ] || die "checksum mismatch for $2 (expected $want, got $got)"
+	info "Checksum OK"
+}
+
+# install_apk <tag> <base-url>: install the release's .apk package (OpenWrt 25.12+).
+install_apk() {
+	arch=$(cat /etc/apk/arch)
+	fetch "$2/SHA256SUMS" "$TMP/SHA256SUMS" || die "download failed: $2/SHA256SUMS"
+	asset=$(awk -v a="_$arch.apk" '{ f = $2; sub(/^\*/, "", f) } f ~ /^homed-ble_/ && substr(f, length(f) - length(a) + 1) == a { print f; exit }' "$TMP/SHA256SUMS")
+	[ -n "$asset" ] || die "release $1 has no .apk package for $arch"
+	info "Installing $APP $1 ($asset) from $REPO"
+	fetch "$2/$asset" "$TMP/$asset" || die "download failed: $2/$asset"
+	verify_sha256 "$TMP/$asset" "$asset"
+	# Release packages are not signed with an OpenWrt key.
+	apk add --allow-untrusted "$TMP/$asset"
+	[ "$START" = 1 ] || "$INIT" stop 2>/dev/null || true
+	info "Configuration: $CONF (kept on updates; a newer default goes to $CONF.apk-new)"
+	info "Service: procd ($INIT); logs: logread -f -e $APP"
+	info "Done."
+}
+
+# Keep the service definitions in sync with packaging/systemd and packaging/openwrt.
+write_systemd_unit() {
+	cat >"$UNIT" <<EOF
 [Unit]
-Description=Homed BLE Bridge Service
-After=network.target
+Description=HOMEd BLE service (ble2homed)
+Documentation=https://github.com/$REPO
+After=network-online.target bluetooth.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=root
-ExecStart=$BIN_DEST_LINUX --config $CONF_DEST
+# Raw HCI access needs root (or CAP_NET_RAW and CAP_NET_ADMIN).
+ExecStart=$BIN -config $CONF
 Restart=always
 RestartSec=5
-SyslogIdentifier=$APP_NAME
+SyslogIdentifier=$APP
 
 [Install]
 WantedBy=multi-user.target
 EOF
+	chmod 644 "$UNIT"
+}
 
-    chmod 644 $SYSTEMD_SERVICE
-    systemctl daemon-reload
-    systemctl enable $APP_NAME
-    echo "✅ Systemd служба установлена и добавлена в автозапуск"
-
-    echo "▶️  Запускаем службу..."
-    systemctl start $APP_NAME
-
-else
-    # OpenWrt init.d
-    echo "⚙️  Устанавливаем OpenWrt init скрипт..."
-    cat > $OPENWRT_INIT << EOF
+write_procd_init() {
+	cat >"$INIT" <<'EOF'
 #!/bin/sh /etc/rc.common
+# HOMEd BLE service (ble2homed), procd init script.
+# START=88 like the other HOMEd services (after mosquitto, S80); the service
+# also reconnects to the broker on its own.
 
-START=99
+START=88
 STOP=10
 
 USE_PROCD=1
-PROG=$BIN_DEST_OPENWRT
-CONFIG=$CONF_DEST
+NAME=homed-ble
+PROG=/usr/bin/homed-ble
+CONFIG=/etc/homed/homed-ble.conf
 
 start_service() {
-    procd_open_instance
-    procd_set_param command \$PROG --config \$CONFIG
-    procd_set_param respawn 3600 5 10
-    procd_set_param stdout 1
-    procd_set_param stderr 1
-    procd_close_instance
+	procd_open_instance
+	procd_set_param command "$PROG" -config "$CONFIG"
+	procd_set_param file "$CONFIG"
+	procd_set_param respawn "${respawn_threshold:-3600}" "${respawn_timeout:-5}" "${respawn_retry:-5}"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+# homed-ble reads its config only at start, so reload is a restart.
+reload_service() {
+	stop
+	start
 }
 EOF
+	chmod 755 "$INIT"
+}
 
-    chmod +x $OPENWRT_INIT
-    $OPENWRT_INIT enable
-    echo "✅ OpenWrt служба установлена и добавлена в автозапуск"
+remove_plugin() {
+	rm -f "$WEB_DIR/plugin/js/ble.js"
+	rm -rf "$WEB_DIR/plugin/html/ble"
+	for d in "$WEB_DIR/plugin/html" "$WEB_DIR/plugin/js" "$WEB_DIR/plugin"; do
+		rmdir "$d" 2>/dev/null || true
+	done
+}
 
-    echo "▶️  Запускаем службу..."
-    $OPENWRT_INIT start
-fi
+do_install() {
+	pkg=$(package_installed)
+	if [ -n "$pkg" ] && [ "$pkg" != apk ] && [ "$FORCE" != 1 ]; then
+		die "$APP is installed as a package ($pkg); update it with the package manager or use --force"
+	fi
 
-# 10. Очищаем временные файлы
-rm -rf "$TEMP_DIR"
+	TMP=$(mktemp -d)
+	tag=$(resolve_version)
+	if use_apk; then
+		install_apk "$tag" "https://github.com/$REPO/releases/download/$tag"
+		return
+	fi
+	arch=$(detect_arch)
+	asset="ble2homed-linux-$arch.tar.gz"
+	base="https://github.com/$REPO/releases/download/$tag"
+	info "Installing $APP $tag ($arch) from $REPO"
 
-echo ""
-echo "✅✅✅ Установка успешно завершена!"
-echo ""
-echo "📝 Конфигурация: $CONF_DEST"
-echo "🔍 Проверить статус службы:"
-if command -v systemctl >/dev/null 2>&1; then
-    echo "   systemctl status $APP_NAME"
-    echo "📜 Посмотреть логи:"
-    echo "   journalctl -u $APP_NAME -f"
-else
-    echo "   $OPENWRT_INIT status"
-    echo "📜 Посмотреть логи:"
-    echo "   logread -f | grep $APP_NAME"
-fi
-echo ""
-echo "⚙️  Не забудьте настроить параметры в конфигурационном файле и перезапустить службу"
+	fetch "$base/$asset" "$TMP/$asset" || die "download failed: $base/$asset"
+	if fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null; then
+		verify_sha256 "$TMP/$asset" "$asset"
+	else
+		warn "the release has no SHA256SUMS, the download is not verified"
+	fi
+
+	mkdir -p "$TMP/x"
+	tar -xzf "$TMP/$asset" -C "$TMP/x"
+	[ -f "$TMP/x/$APP" ] || die "$asset does not contain $APP"
+
+	service_stop
+	cp "$TMP/x/$APP" "$BIN.new"
+	chmod 755 "$BIN.new"
+	mv -f "$BIN.new" "$BIN"
+	info "Binary: $BIN ($("$BIN" -version 2>/dev/null || echo "version unknown"))"
+
+	mkdir -p "$CONF_DIR"
+	if [ -f "$CONF" ]; then
+		info "Configuration: $CONF (kept)"
+	else
+		cp "$TMP/x/$APP.conf" "$CONF"
+		chmod 600 "$CONF"
+		info "Configuration: $CONF (new, edit the MQTT settings)"
+	fi
+
+	if [ -d "$WEB_DIR" ] && [ -d "$TMP/x/homed-web/plugin" ]; then
+		mkdir -p "$WEB_DIR/plugin"
+		cp -R "$TMP/x/homed-web/plugin/." "$WEB_DIR/plugin/"
+		info "homed-web plugin: $WEB_DIR/plugin (needs homed-web with plugin support, see README)"
+	else
+		info "homed-web plugin: skipped ($WEB_DIR not found)"
+	fi
+
+	case "$INIT_SYSTEM" in
+	systemd)
+		write_systemd_unit
+		systemctl daemon-reload
+		systemctl enable "$APP" >/dev/null 2>&1
+		[ "$START" = 0 ] || systemctl restart "$APP"
+		info "Service: systemd ($UNIT); logs: journalctl -u $APP -f"
+		;;
+	procd)
+		write_procd_init
+		"$INIT" enable
+		[ "$START" = 0 ] || "$INIT" start
+		info "Service: procd ($INIT); logs: logread -f -e $APP"
+		;;
+	*)
+		warn "no systemd or procd found; start it yourself: $BIN -config $CONF"
+		;;
+	esac
+	info "Done."
+}
+
+do_uninstall() {
+	pkg=$(package_installed)
+	if [ "$pkg" = apk ]; then
+		info "Removing $APP (apk del)"
+		apk del "$APP"
+		if [ "$PURGE" = 1 ]; then
+			rm -f "$CONF" "$CONF.apk-new"
+			info "Removed $CONF"
+		elif [ -f "$CONF" ]; then
+			info "Kept $CONF (use --purge to remove it)"
+		fi
+		info "Done."
+		return
+	fi
+	if [ -n "$pkg" ] && [ "$FORCE" != 1 ]; then
+		die "$APP is installed as a package ($pkg); remove it with the package manager"
+	fi
+	info "Removing $APP"
+	case "$INIT_SYSTEM" in
+	systemd)
+		systemctl disable --now "$APP" 2>/dev/null || true
+		rm -f "$UNIT"
+		systemctl daemon-reload
+		;;
+	procd)
+		if [ -x "$INIT" ]; then
+			"$INIT" stop 2>/dev/null || true
+			"$INIT" disable 2>/dev/null || true
+		fi
+		rm -f "$INIT"
+		;;
+	esac
+	rm -f "$BIN"
+	remove_plugin
+	if [ "$PURGE" = 1 ]; then
+		rm -f "$CONF"
+		info "Removed $CONF"
+	elif [ -f "$CONF" ]; then
+		info "Kept $CONF (use --purge to remove it)"
+	fi
+	info "Done."
+}
+
+case "$ACTION" in
+install) do_install ;;
+uninstall) do_uninstall ;;
+esac

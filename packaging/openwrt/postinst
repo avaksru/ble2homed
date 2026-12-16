@@ -1,0 +1,10 @@
+#!/bin/sh
+# Enable and (re)start the service on the target; skip in image builds.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+/etc/init.d/homed-ble enable
+/etc/init.d/homed-ble stop 2>/dev/null
+/etc/init.d/homed-ble start
+# LuCI page "HOMEd -> BLE": drop the menu cache and load the new ACL.
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload
+exit 0

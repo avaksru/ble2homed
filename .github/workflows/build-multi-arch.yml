@@ -1,11 +1,12 @@
 # =============================================================================
 # CI - Build binaries for all platforms
 # =============================================================================
-# Workflow для сборки picoclaw под все поддерживаемые архитектуры.
-# Поддерживает:
-#   - Автоматическую сборку при push/PR
-#   - Ручной запуск с выбором архитектуры
-#   - Создание GitHub Release с бинарниками и SHA256-суммами
+# - push / pull_request: go vet + go test, build every platform, archives and
+#   OpenWrt/Debian packages (scripts/package.sh).
+# - push to main/master and the daily schedule (only when main moved since the
+#   last nightly): rewrite the `nightly` pre-release - the tag is moved to the
+#   built commit and all assets are replaced.
+# - push of a v* tag, or workflow_dispatch with release_tag: regular release.
 # =============================================================================
 
 name: CI - Build binaries for all platforms
@@ -18,6 +19,10 @@ on:
       - 'release/*'
     tags:
       - 'v*'
+
+  schedule:
+    # Daily nightly build; skipped when the nightly tag already points at main.
+    - cron: '17 3 * * *'
 
   pull_request:
     branches:
@@ -37,6 +42,7 @@ on:
           - arm64
           - riscv64
           - mips
+          - mipsle
           - mips64
           - ppc64le
           - s390x
@@ -54,6 +60,18 @@ on:
         type: string
         default: ''
 
+      publish_nightly:
+        description: 'Publish the nightly pre-release (tag "nightly" only from main/master)'
+        required: false
+        type: boolean
+        default: false
+
+      nightly_tag:
+        description: 'Nightly pre-release tag (another name, e.g. nightly-test, may be used from any branch for testing)'
+        required: false
+        type: string
+        default: 'nightly'
+
 permissions:
   contents: write
 
@@ -68,10 +86,33 @@ env:
 # Матрица поддерживаемых платформ
 # =============================================================================
 # Каждая платформа описана как JSON-объект с goos, goarch и опционально goarm.
-# Артефакт именуется: picoclaw-{goos}-{goarch}[v{goarm}]
+# Архив именуется: ble2homed-{artifact_suffix}.tar.gz (внутри homed-ble, homed-ble.conf, homed-web/)
 # =============================================================================
 
 jobs:
+  # ===========================================================================
+  # Job: Test (go vet + go test)
+  # ===========================================================================
+  test:
+    name: go vet & go test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
   # ===========================================================================
   # Job: Prepare Matrix
   # ===========================================================================
@@ -85,52 +126,107 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       should_upload: ${{ steps.set-flags.outputs.should_upload }}
       should_release: ${{ steps.set-flags.outputs.should_release }}
+      should_nightly: ${{ steps.set-flags.outputs.should_nightly }}
+      nightly_tag: ${{ steps.set-flags.outputs.nightly_tag }}
+      skip_build: ${{ steps.set-flags.outputs.skip_build }}
       version: ${{ steps.version.outputs.version }}
+      pkg_version: ${{ steps.version.outputs.pkg_version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Determine version
-        id: version
-        run: |
-          # Получаем версию из git-тега или формируем dev-версию
-          if git describe --tags --exact-match HEAD 2>/dev/null; then
-            VERSION=$(git describe --tags --exact-match HEAD)
-          else
-            VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(git rev-parse --short HEAD)")
-          fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "::notice::Build version: ${VERSION}"
-
       - name: Set build flags
         id: set-flags
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          IN_UPLOAD: ${{ inputs.upload_artifacts }}
+          IN_RELEASE_TAG: ${{ inputs.release_tag }}
+          IN_NIGHTLY: ${{ inputs.publish_nightly }}
+          IN_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
         run: |
-          # Определяем, нужно ли загружать артефакты и создавать релиз
-          EVENT="${{ github.event_name }}"
+          # should_upload: keep the build artifacts; should_release: regular
+          # release (v* tag or release_tag input); should_nightly: rewrite the
+          # nightly pre-release; skip_build: scheduled run with nothing new.
+          UPLOAD=false RELEASE=false NIGHTLY=false SKIP=false
+          NIGHTLY_TAG=nightly
+          ON_MAIN=false
+          case "$REF" in refs/heads/main|refs/heads/master) ON_MAIN=true ;; esac
 
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            echo "should_upload=${{ inputs.upload_artifacts }}" >> "$GITHUB_OUTPUT"
+          case "$EVENT" in
+          workflow_dispatch)
+            UPLOAD="$IN_UPLOAD"
+            [ -n "$IN_RELEASE_TAG" ] && RELEASE=true
+            if [ "$IN_NIGHTLY" = "true" ]; then
+              NIGHTLY_TAG="${IN_NIGHTLY_TAG:-nightly}"
+              if [ "$NIGHTLY_TAG" = "nightly" ] && [ "$ON_MAIN" != "true" ]; then
+                echo "::error::The nightly pre-release is published only from main/master (use nightly_tag=nightly-test for a test)"
+                exit 1
+              fi
+              NIGHTLY=true
+            fi
+            ;;
+          push)
+            UPLOAD=true
+            case "$REF" in refs/tags/v*) RELEASE=true ;; esac
+            [ "$ON_MAIN" = "true" ] && NIGHTLY=true
+            ;;
+          schedule)
+            # Only when main moved since the last nightly build.
+            TAGGED=$(git rev-parse -q --verify "refs/tags/nightly^{commit}" || true)
+            if [ "$TAGGED" = "$(git rev-parse HEAD)" ]; then
+              echo "::notice::nightly already points at $(git rev-parse --short HEAD), nothing to do"
+              SKIP=true
+            else
+              UPLOAD=true NIGHTLY=true
+            fi
+            ;;
+          esac
+          # Artifacts are needed by the release jobs.
+          if [ "$RELEASE" = "true" ] || [ "$NIGHTLY" = "true" ]; then UPLOAD=true; fi
 
-            if [ -n "${{ inputs.release_tag }}" ]; then
-              echo "should_release=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-            fi
-          elif [ "$EVENT" = "push" ]; then
-            echo "should_upload=true" >> "$GITHUB_OUTPUT"
-            # Релиз создается только по тегу
-            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-              echo "should_release=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_release=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            # pull_request — не загружаем артефакты
-            echo "should_upload=false" >> "$GITHUB_OUTPUT"
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          {
+            echo "should_upload=$UPLOAD"
+            echo "should_release=$RELEASE"
+            echo "should_nightly=$NIGHTLY"
+            echo "nightly_tag=$NIGHTLY_TAG"
+            echo "skip_build=$SKIP"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::upload=$UPLOAD release=$RELEASE nightly=$NIGHTLY ($NIGHTLY_TAG) skip=$SKIP"
+
+      - name: Determine version
+        id: version
+        env:
+          NIGHTLY: ${{ steps.set-flags.outputs.should_nightly }}
+        run: |
+          # version: embedded in the binary (-X main.version).
+          # pkg_version: .ipk/.deb version; must start with a digit and sort
+          # after the last release (base+nightly...) and before the next one.
+          SHA=$(git rev-parse --short=7 HEAD)
+          DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d HEAD)
+          STAMP=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M HEAD)
+          LAST=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+          BASE="${LAST#v}"
+          if [ -z "$BASE" ]; then
+            BASE=$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][^"]*\)".*/\1/p' cmd/ble2homed/main.go | head -n1)
           fi
+          BASE="${BASE:-0.0.0}"
+
+          if EXACT=$(git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null); then
+            VERSION="$EXACT"
+            PKG_VERSION="${EXACT#v}"
+          elif [ "$NIGHTLY" = "true" ]; then
+            VERSION="nightly-${DATE}-${SHA}"
+            PKG_VERSION="${BASE}+nightly${STAMP}.${SHA}"
+          else
+            VERSION=$(git describe --tags --always --dirty --match 'v[0-9]*' 2>/dev/null || echo "dev-${SHA}")
+            PKG_VERSION="${BASE}+dev${STAMP}.${SHA}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pkg_version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Build version: ${VERSION} (packages: ${PKG_VERSION})"
 
       - name: Set build matrix
         id: set-matrix
@@ -141,7 +237,8 @@ jobs:
             {"goos":"linux","goarch":"arm","goarm":"7","artifact_suffix":"linux-armv7"},
             {"goos":"linux","goarch":"arm64","artifact_suffix":"linux-arm64"},
             {"goos":"linux","goarch":"riscv64","artifact_suffix":"linux-riscv64"},
-            {"goos":"linux","goarch":"mips","artifact_suffix":"linux-mips"},
+            {"goos":"linux","goarch":"mips","gomips":"softfloat","artifact_suffix":"linux-mips"},
+            {"goos":"linux","goarch":"mipsle","gomips":"softfloat","artifact_suffix":"linux-mipsle"},
             {"goos":"linux","goarch":"mips64","artifact_suffix":"linux-mips64"},
             {"goos":"linux","goarch":"ppc64le","artifact_suffix":"linux-ppc64le"},
             {"goos":"linux","goarch":"s390x","artifact_suffix":"linux-s390x"}
@@ -166,7 +263,8 @@ jobs:
   # ===========================================================================
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
-    needs: prepare
+    needs: [prepare, test]
+    if: needs.prepare.outputs.skip_build != 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -195,6 +293,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm || '' }}
+          GOMIPS: ${{ matrix.gomips || '' }}
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
 
@@ -205,6 +304,7 @@ jobs:
           echo "  GOOS:       ${GOOS}"
           echo "  GOARCH:     ${GOARCH}"
           echo "  GOARM:      ${GOARM:-<not set>}"
+          echo "  GOMIPS:     ${GOMIPS:-<not set>}"
           echo "  Version:    ${VERSION}"
           echo "  Output:     ${OUTPUT_NAME}"
           echo "::endgroup::"
@@ -226,36 +326,95 @@ jobs:
           cd "${{ github.workspace }}"
           BINARY_ORIG="${{ env.BINARY_NAME }}-${{ matrix.artifact_suffix }}"
           BINARY_TARGET="homed-ble"
-          
-          # Переименовываем бинарник перед упаковкой
-          mv "${BINARY_ORIG}" "${BINARY_TARGET}"
-          
-          # Копируем конфиг
-          cp configs/homed-ble.conf ./
 
-          # Создаём tar.gz архив с бинарником, конфигом и веб-интерфейсом
-          tar czf "${BINARY_ORIG}.tar.gz" "${BINARY_TARGET}" homed-ble.conf homed-web/
+          # Archive layout: homed-ble (binary), homed-ble.conf, homed-web/
+          mv "${BINARY_ORIG}" "${BINARY_TARGET}"
+          cp configs/homed-ble.conf ./
+          mkdir -p dist
+          tar czf "dist/${BINARY_ORIG}.tar.gz" "${BINARY_TARGET}" homed-ble.conf homed-web/
+
+          # Sizes for the release notes: target|binary bytes|archive bytes
+          printf '%s|%s|%s\n' "${{ matrix.artifact_suffix }}" \
+            "$(wc -c < "${BINARY_TARGET}")" "$(wc -c < "dist/${BINARY_ORIG}.tar.gz")" \
+            > "dist/size-${{ matrix.artifact_suffix }}.txt"
 
           echo "::group::Archive info"
-          ls -lh "${BINARY_ORIG}.tar.gz"
+          ls -l dist/
           echo "::endgroup::"
+
+      - name: Install apk-tools (apk mkpkg for OpenWrt 25.12+ .apk packages)
+        run: |
+          # Static apk-tools 3.x from Alpine, pinned by version and checksum.
+          V=3.0.11-r0
+          curl -fsSLo /tmp/apk-tools-static.apk \
+            "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-${V}.apk"
+          echo "2f09bd13af3e6c215ec26c4520b38c33013a5700a0e99a6d6625f9a1a3722a8e  /tmp/apk-tools-static.apk" | sha256sum -c -
+          mkdir -p /tmp/apk-tools
+          tar xzf /tmp/apk-tools-static.apk -C /tmp/apk-tools sbin/apk.static 2>/dev/null || test -x /tmp/apk-tools/sbin/apk.static
+          /tmp/apk-tools/sbin/apk.static --version
+          echo "APK=/tmp/apk-tools/sbin/apk.static" >> "$GITHUB_ENV"
+
+      - name: Build packages (.ipk / .apk / .deb)
+        run: |
+          scripts/package.sh "${{ matrix.artifact_suffix }}" homed-ble \
+            "${{ needs.prepare.outputs.pkg_version }}" dist
+          for f in dist/*.ipk; do
+            [ -e "$f" ] || continue
+            echo "::group::$f"
+            mkdir -p /tmp/ipk && rm -rf /tmp/ipk/* && tar xzf "$f" -C /tmp/ipk
+            tar xzOf /tmp/ipk/control.tar.gz ./control
+            tar tzvf /tmp/ipk/data.tar.gz
+            echo "::endgroup::"
+          done
+          for f in dist/*.apk; do
+            [ -e "$f" ] || continue
+            echo "::group::$f"
+            "$APK" adbdump "$f" | grep -v -e 'hash' -e 'size:' -e 'mtime:'
+            echo "::endgroup::"
+          done
+          for f in dist/*.deb; do
+            [ -e "$f" ] || continue
+            echo "::group::$f"
+            dpkg-deb --info "$f"
+            dpkg-deb --contents "$f"
+            echo "::endgroup::"
+          done
+
+      - name: Test the .deb (install, conffile, remove)
+        if: matrix.artifact_suffix == 'linux-amd64'
+        run: |
+          set -x
+          DEB=$(ls dist/*.deb)
+          sudo dpkg -i "$DEB"
+          /usr/bin/homed-ble -version
+          systemctl is-enabled homed-ble.service
+          test -f /etc/homed/homed-ble.conf
+          test -f /usr/share/homed-web/plugin/js/ble.js
+          # An edited config survives reinstall and remove (it is a conffile).
+          echo '# local edit' | sudo tee -a /etc/homed/homed-ble.conf >/dev/null
+          sudo dpkg -i "$DEB"
+          sudo grep -q '# local edit' /etc/homed/homed-ble.conf
+          sudo dpkg -r homed-ble
+          test ! -e /usr/bin/homed-ble
+          test ! -e /lib/systemd/system/homed-ble.service
+          sudo grep -q '# local edit' /etc/homed/homed-ble.conf
+          sudo dpkg --purge homed-ble
+          test ! -e /etc/homed/homed-ble.conf
+          test ! -e /usr/share/homed-web/plugin
 
       - name: Upload artifact
         if: needs.prepare.outputs.should_upload == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: artifact-${{ matrix.artifact_suffix }}
+          name: ble2homed-${{ matrix.artifact_suffix }}
           path: |
-            ble2homed-${{ matrix.artifact_suffix }}.tar.gz
+            dist/*
           retention-days: 30
 
   # ===========================================================================
   # Job: Create Release
   # ===========================================================================
-  # Сбор всех артефактов и создание GitHub Release.
-  # Срабатывает при:
-  #   - workflow_dispatch с заполненным release_tag
-  #   - push тега v*
+  # Regular release: push of a v* tag or workflow_dispatch with release_tag.
   # ===========================================================================
   release:
     name: Create Release
@@ -271,9 +430,11 @@ jobs:
 
       - name: Determine release tag
         id: release-info
+        env:
+          IN_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ -n "${{ inputs.release_tag }}" ]; then
-            TAG="${{ inputs.release_tag }}"
+          if [ -n "$IN_RELEASE_TAG" ]; then
+            TAG="$IN_RELEASE_TAG"
           else
             TAG="${GITHUB_REF#refs/tags/}"
           fi
@@ -285,47 +446,40 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: artifact-*
+          pattern: ble2homed-*
 
       - name: Prepare release files
+        env:
+          TAG: ${{ steps.release-info.outputs.tag }}
         run: |
-          mkdir -p release-files
-
-          # Собираем все tar.gz файлы из артефактов
-          find artifacts -name "*.tar.gz" -exec cp {} release-files/ \;
-          # Добавляем конфигурационный файл
-          cp configs/homed-ble.conf release-files/
-
-          echo "::group::Release files"
-          ls -lh release-files/
-          echo "::endgroup::"
+          scripts/release-assets.sh artifacts release-files > sizes.md
+          {
+            echo "## ble2homed ${TAG}"
+            echo
+            echo "Linux builds: amd64, armv7, arm64, riscv64, mips (softfloat), mipsle (softfloat), mips64, ppc64le, s390x."
+            echo "OpenWrt packages (.ipk for opkg, .apk for OpenWrt 25.12+) and Debian packages (.deb, amd64/arm64/armhf) hold the same binaries."
+            echo "Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
+            echo
+            echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`"
+            echo
+            cat scripts/release-choose.md
+            echo
+            echo "### Sizes"
+            echo
+            cat sizes.md
+          } > body.md
+          cat body.md
+          ls -l release-files/
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release-info.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "Release ${{ steps.release-info.outputs.tag }}"
           draft: false
           prerelease: ${{ contains(steps.release-info.outputs.tag, '-rc') || contains(steps.release-info.outputs.tag, '-beta') || contains(steps.release-info.outputs.tag, '-alpha') }}
-          body: |
-            ## ble2homed ${{ steps.release-info.outputs.tag }}
-
-            Multi-architecture build for Linux.
-
-            ### Downloads
-
-            | Platform | Architecture |
-            |----------|-------------|
-            | Linux | amd64, armv7, arm64, riscv64, mips, mips64, ppc64le, s390x |
-
-
-            ### Installation
-
-            ```bash
-            # Download and extract (example for linux-amd64)
-            tar xzf ble2homed-linux-amd64.tar.gz
-            sudo install -m 755 ble2homed-linux-amd64 /usr/local/bin/ble2homed
-            ```
+          body_path: body.md
           files: |
             release-files/*
         env:
@@ -334,69 +488,82 @@ jobs:
   # ===========================================================================
   # Job: Nightly Release
   # ===========================================================================
-  # Автоматический nightly-релиз при пуше в main/master.
+  # Rewrites the nightly pre-release: the tag is moved to the built commit, all
+  # assets are replaced and stale ones deleted. Runs on push to main/master, on
+  # the daily schedule when main moved, and on workflow_dispatch with
+  # publish_nightly (tag "nightly" only from main/master, checked in prepare).
   # ===========================================================================
   nightly:
     name: Nightly Release
     needs: [prepare, build]
-    if: |
-      github.event_name == 'push' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') &&
-      !startsWith(github.ref, 'refs/tags/')
+    if: needs.prepare.outputs.should_nightly == 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: nightly-release-${{ needs.prepare.outputs.nightly_tag }}
+      cancel-in-progress: false
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
-      - name: Generate nightly tag
-        id: nightly-info
-        run: |
-          TAG="nightly"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "::notice::Nightly tag: ${TAG}"
+        with:
+          fetch-depth: 0
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: artifact-*
+          pattern: ble2homed-*
 
       - name: Prepare release files
+        env:
+          TAG: ${{ needs.prepare.outputs.nightly_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PKG_VERSION: ${{ needs.prepare.outputs.pkg_version }}
         run: |
-          mkdir -p release-files
+          scripts/release-assets.sh artifacts release-files > sizes.md
+          {
+            echo "## Nightly build"
+            echo
+            echo "Automated build of the latest \`${GITHUB_REF_NAME}\`; it may be unstable. Use a release for production."
+            echo
+            echo "- Commit: [\`$(git rev-parse --short=7 HEAD)\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) $(git log -1 --format=%s | sed 's/[<>]//g')"
+            echo "- Date: $(TZ=UTC git show -s --format=%cd --date=format-local:'%Y-%m-%d %H:%M UTC' HEAD 2>/dev/null || date -u '+%Y-%m-%d %H:%M UTC')"
+            echo "- Version: \`${VERSION}\` (\`homed-ble -version\`), packages \`${PKG_VERSION}\`"
+            echo "- Checksums: \`SHA256SUMS\` (\`sha256sum -c SHA256SUMS --ignore-missing\`)"
+            echo
+            echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`"
+            echo
+            cat scripts/release-choose.md
+            echo
+            echo "### Sizes"
+            echo
+            cat sizes.md
+          } > body.md
+          cat body.md
+          ls -l release-files/
 
-          find artifacts -name "*.tar.gz" -exec cp {} release-files/ \;
-
-          echo "::group::Nightly release files"
-          ls -lh release-files/
-          echo "::endgroup::"
-
-      - name: Delete old nightly release
-        uses: dev-drprasad/delete-older-releases@v0.2.1
-        with:
-          keep_latest: 0
-          delete_tag_pattern: nightly*
+      - name: Move the nightly tag to this commit
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.nightly_tag }}
+        run: |
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/${TAG}"
 
-      - name: Create nightly release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.nightly-info.outputs.tag }}
-          name: "Nightly ${{ steps.nightly-info.outputs.tag }}"
-          draft: false
-          prerelease: true
-          body: |
-            ## 🌙 Nightly Build — ${{ steps.nightly-info.outputs.tag }}
-
-            This is an automated nightly build from the `main` branch.
-
-            ⚠️ **Warning:** Nightly builds may be unstable. Use release builds for production.
-
-            Built from commit: `${{ github.sha }}`
-
-          files: |
-            release-files/*
+      - name: Publish the nightly pre-release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.nightly_tag }}
+        run: |
+          TITLE="Nightly build ($(git rev-parse --short=7 HEAD))"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file body.md --prerelease --draft=false
+            gh release upload "$TAG" release-files/* --clobber
+            # Delete assets that are not part of this build any more.
+            gh release view "$TAG" --json assets -q '.assets[].name' | while IFS= read -r a; do
+              [ -e "release-files/$a" ] || gh release delete-asset "$TAG" "$a" -y
+            done
+          else
+            gh release create "$TAG" release-files/* --verify-tag --prerelease \
+              --title "$TITLE" --notes-file body.md
+          fi
+          gh release view "$TAG" --json tagName,isPrerelease,assets -q '"\(.tagName) prerelease=\(.isPrerelease) assets=\(.assets | length)"'

@@ -1,0 +1,83 @@
+// Tests of the pure formatting helpers of the homed-web BLE plugin.
+// Run: node --test test/web/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const source = fs.readFileSync(new URL('../../homed-web/plugin/js/ble.js', import.meta.url), 'utf8');
+const context = vm.createContext({ DeviceService: class {}, registerPlugin() {} });
+vm.runInContext(source + '\nthis.BLEView = BLEView;', context);
+const view = context.BLEView;
+
+test('rssi colour levels', () => {
+    assert.equal(view.rssiClass(-50), 'success');
+    assert.equal(view.rssiClass(-70), 'success');
+    assert.equal(view.rssiClass(-71), 'warning');
+    assert.equal(view.rssiClass(-85), 'warning');
+    assert.equal(view.rssiClass(-86), 'error');
+});
+
+test('missing values give null (older ble2homed messages)', () => {
+    assert.equal(view.rssi(undefined), null);
+    assert.equal(view.rssi(null), null);
+    assert.equal(view.source(undefined), null);
+    assert.equal(view.source(''), null);
+    assert.equal(view.rate(undefined), null);
+    assert.equal(view.featureFlags(undefined), null);
+    assert.equal(view.featureFlags(0), null);
+    assert.equal(view.device({}), null);
+    assert.equal(view.sourceType(undefined), null);
+});
+
+test('rssi markup', () => {
+    assert.equal(view.rssi(-63), '<span class="success">-63</span>');
+    assert.equal(view.rssi(-90, true), '<span class="error">-90</span> dBm');
+});
+
+test('feature flags', () => {
+    assert.deepEqual([...view.featureList(0x21)], ['passive scan', 'raw advertisements']);
+    assert.equal(view.featureFlags(0x63), '<span title="passive scan, active connections, raw advertisements, state and mode">0x63</span>');
+});
+
+test('source fields', () => {
+    assert.equal(view.sourceType('local'), 'adapter');
+    assert.equal(view.sourceType('esphome'), 'ESPHome');
+    assert.equal(view.sourceKind({ type: 'esphome' }), 'ESPHome');
+    assert.equal(view.sourceKind({ type: 'esphome', discovered: true }), 'ESPHome <span class="shade" title="found over mDNS">auto</span>');
+    assert.equal(view.sourceKind({ type: 'local' }), 'adapter');
+    assert.equal(view.rate(12.345), '12.3');
+    assert.equal(view.rate(0), '0.0');
+    assert.equal(view.device({ name: 'uzg-01', version: '2025.1.0' }), 'uzg-01 2025.1.0');
+});
+
+test('strings from MQTT are escaped', () => {
+    assert.equal(view.source('<b>x</b>'), '&lt;b&gt;x&lt;/b&gt;');
+    assert.equal(view.escape('a "b" & \'c\''), 'a &quot;b&quot; &amp; &#39;c&#39;');
+});
+
+test('device rssi comes from the rssi expose', () => {
+    assert.equal(view.deviceRssi({ endpoints: { common: { properties: { temperature: 21 } } } }), null);
+    assert.equal(view.deviceRssi({ endpoints: { common: { properties: { rssi: -77 } } } }), -77);
+    assert.equal(view.deviceRssi(undefined), null);
+});
+
+test('map nodes and links', () => {
+    const devices = {
+        a: { id: 'a', info: { name: 'Kitchen', links: { local: -60, hall: -88 } } },
+        b: { id: 'b', info: { name: 'Old' } },
+        c: { id: 'c', info: { name: 'Off', active: false, links: { local: -50 } } },
+    };
+    const sources = [{ id: 'local', type: 'local', online: true }, { id: 'hall', type: 'esphome', online: true }, { id: 'garage', type: 'esphome', online: false }];
+    const data = JSON.parse(JSON.stringify(view.mapData(devices, sources)));
+    assert.deepEqual(data.nodes.map(n => [n.id, n.type]), [
+        ['source:local', 0], ['source:hall', 1], ['source:garage', 1], ['device:a', 2], ['device:b', 2],
+    ]);
+    assert.deepEqual(data.links, [
+        { source: 'source:local', target: 'device:a', rssi: -60 },
+        { source: 'source:hall', target: 'device:a', rssi: -88 },
+    ]);
+    // A source missing from the list (older status) is still drawn.
+    const lone = JSON.parse(JSON.stringify(view.mapData({ a: { id: 'a', info: { links: { attic: -70 } } } }, undefined)));
+    assert.deepEqual(lone.nodes.map(n => [n.id, n.type, n.online]), [['device:a', 2, undefined], ['source:attic', 1, false]]);
+});
