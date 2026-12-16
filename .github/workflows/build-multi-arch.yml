@@ -345,10 +345,10 @@ jobs:
       - name: Install apk-tools (apk mkpkg for OpenWrt 25.12+ .apk packages)
         run: |
           # Static apk-tools 3.x from Alpine, pinned by version and checksum.
-          V=3.0.11-r0
+          V=3.0.12-r0
           curl -fsSLo /tmp/apk-tools-static.apk \
             "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-${V}.apk"
-          echo "2f09bd13af3e6c215ec26c4520b38c33013a5700a0e99a6d6625f9a1a3722a8e  /tmp/apk-tools-static.apk" | sha256sum -c -
+          echo "fcae260cc4d023fa49bb1f525e9acfd784fdce79d1f32aaf2d794835ada02932  /tmp/apk-tools-static.apk" | sha256sum -c -
           mkdir -p /tmp/apk-tools
           tar xzf /tmp/apk-tools-static.apk -C /tmp/apk-tools sbin/apk.static 2>/dev/null || test -x /tmp/apk-tools/sbin/apk.static
           /tmp/apk-tools/sbin/apk.static --version

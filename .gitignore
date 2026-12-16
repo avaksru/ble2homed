@@ -6,3 +6,4 @@
 /ble2homed-*
 /homed-ble
 *.tar.gz
+dist
