@@ -98,10 +98,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -133,7 +133,7 @@ jobs:
       pkg_version: ${{ steps.version.outputs.pkg_version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -273,12 +273,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -344,13 +344,13 @@ jobs:
 
       - name: Install apk-tools (apk mkpkg for OpenWrt 25.12+ .apk packages)
         run: |
-          # Static apk-tools 3.x from Alpine, pinned by version and checksum.
-          V=3.0.12-r0
-          curl -fsSLo /tmp/apk-tools-static.apk \
-            "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-${V}.apk"
-          echo "fcae260cc4d023fa49bb1f525e9acfd784fdce79d1f32aaf2d794835ada02932  /tmp/apk-tools-static.apk" | sha256sum -c -
-          mkdir -p /tmp/apk-tools
-          tar xzf /tmp/apk-tools-static.apk -C /tmp/apk-tools sbin/apk.static 2>/dev/null || test -x /tmp/apk-tools/sbin/apk.static
+          # Static apk-tools 3.x taken from the official Alpine container.
+          # The CDN drops superseded package files (pinned URLs 404 after
+          # every Alpine point release); the image tag always resolves.
+          mkdir -p /tmp/apk-tools/sbin
+          docker run --rm -v /tmp/apk-tools/sbin:/out alpine:3.23 \
+            sh -c 'apk add --no-cache apk-tools-static >/dev/null && cp /sbin/apk.static /out/apk.static'
+          test -x /tmp/apk-tools/sbin/apk.static
           /tmp/apk-tools/sbin/apk.static --version
           echo "APK=/tmp/apk-tools/sbin/apk.static" >> "$GITHUB_ENV"
 
@@ -404,7 +404,7 @@ jobs:
 
       - name: Upload artifact
         if: needs.prepare.outputs.should_upload == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ble2homed-${{ matrix.artifact_suffix }}
           path: |
@@ -424,7 +424,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -443,7 +443,7 @@ jobs:
           echo "::notice::Release tag: ${TAG}"
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: ble2homed-*
@@ -472,7 +472,7 @@ jobs:
           ls -l release-files/
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release-info.outputs.tag }}
           target_commitish: ${{ github.sha }}
@@ -504,12 +504,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: ble2homed-*
