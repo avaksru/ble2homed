@@ -84,7 +84,7 @@ curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install
 # nightly или заданный релиз
 curl -fsSL https://github.com/avaksru/ble2homed/releases/download/nightly/install.sh | sudo sh -s -- --version nightly
 # сборка форка: ссылка на его релиз и --repo
-curl -fsSL https://github.com/xyzroe/ble2homed/releases/download/nightly/install.sh | sudo sh -s -- --repo xyzroe/ble2homed --version nightly
+curl -fsSL https://github.com/OWNER/ble2homed/releases/download/nightly/install.sh | sudo sh -s -- --repo OWNER/ble2homed --version nightly
 # удалить (конфигурация сохраняется, кроме случая с --purge)
 sh install.sh uninstall
 ```

@@ -11,13 +11,13 @@ func TestParseEntry(t *testing.T) {
 	e := Entry{
 		Name: "xzg-210f._esphomelib._tcp.local.",
 		Host: "XZG-210F.local.",
-		IPv4: net.ParseIP("192.168.168.88"),
+		IPv4: net.ParseIP("10.0.0.88"),
 		Port: 6053,
 		TXT: []string{"network=ethernet", "board=esp32dev", "platform=ESP32", "mac=08d1f92d210f",
 			"version=2026.5.1", "friendly_name=XZG-210F"},
 	}
 	n, ok := ParseEntry(e)
-	want := Node{Name: "xzg-210f", Host: "XZG-210F.local", Addr: "192.168.168.88", Port: 6053,
+	want := Node{Name: "xzg-210f", Host: "XZG-210F.local", Addr: "10.0.0.88", Port: 6053,
 		FriendlyName: "XZG-210F", MAC: "08d1f92d210f", Version: "2026.5.1", Platform: "ESP32", Board: "esp32dev"}
 	if !ok || n != want {
 		t.Fatalf("ParseEntry = %+v, %v\nwant %+v", n, ok, want)
