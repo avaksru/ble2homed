@@ -294,6 +294,14 @@ do_install() {
 	tar -xzf "$TMP/$asset" -C "$TMP/x"
 	[ -f "$TMP/x/$APP" ] || die "$asset does not contain $APP"
 
+	# The release archive contains homed-ble.conf. Older or externally built
+	# archives may omit it; fall back to the standalone file published with the
+	# release assets so first-time installs still receive a usable default.
+	if [ ! -f "$TMP/x/$APP.conf" ]; then
+		fetch "$base/$APP.conf" "$TMP/x/$APP.conf" 2>/dev/null ||
+			die "$asset does not contain $APP.conf and release $tag has no standalone $APP.conf"
+	fi
+
 	service_stop
 	cp "$TMP/x/$APP" "$BIN.new"
 	chmod 755 "$BIN.new"
