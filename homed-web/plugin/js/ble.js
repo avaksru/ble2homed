@@ -44,6 +44,7 @@ const BLEView =
         {
             case 'local':   return 'adapter';
             case 'esphome': return 'ESPHome';
+            case 'adv2eth': return 'WCHBLE2ETH';
             default:        return type ? BLEView.escape(type) : null;
         }
     },

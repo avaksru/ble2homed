@@ -50,6 +50,8 @@ type Config struct {
 	// Sources are ESPHome Bluetooth proxies; the local adapter is used in
 	// addition to them unless BLE.Enabled is false.
 	Sources []ESPHomeSourceConfig `yaml:"sources" json:"sources"`
+	// Adv2Eth are WCHBLE2ETH TCP advertisement sources.
+	Adv2Eth []Adv2EthSourceConfig `yaml:"adv2eth" json:"adv2eth"`
 	// Discovery finds more ESPHome Bluetooth proxies on the network.
 	Discovery DiscoveryConfig `yaml:"discovery" json:"discovery"`
 }
@@ -129,6 +131,36 @@ type ESPHomeSourceConfig struct {
 	// `api.encryption` in ESPHome). A source without a key connects in
 	// plaintext.
 	Key string `yaml:"key" json:"key"`
+}
+
+// Adv2EthDefaultPort is the TCP port used by WCHBLE2ETH firmware.
+const Adv2EthDefaultPort = 1000
+
+// Adv2EthSourceConfig is one WCHBLE2ETH TCP advertisement source.
+type Adv2EthSourceConfig struct {
+	Host string `yaml:"host" json:"host"`
+	Port int    `yaml:"port" json:"port"`
+	Name string `yaml:"name" json:"name"`
+}
+
+// Normalize trims the fields, fills in the default port and validates the
+// endpoint.
+func (c *Adv2EthSourceConfig) Normalize() error {
+	c.Host = strings.TrimSpace(c.Host)
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Host == "" {
+		return errors.New("adv2eth source: host is required")
+	}
+	if strings.ContainsAny(c.Host, " \t\r\n") {
+		return fmt.Errorf("adv2eth source %q: invalid host", c.Host)
+	}
+	if c.Port == 0 {
+		c.Port = Adv2EthDefaultPort
+	}
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("adv2eth source %q: port %d is out of range 1-65535", c.Host, c.Port)
+	}
+	return nil
 }
 
 // Defaults of the proxy discovery, in seconds.
@@ -337,9 +369,8 @@ const (
 // Advertisement — данные из BLE advertising.
 //
 // Источник заполняет либо разобранные поля (Name, Manufacturer, ServiceData),
-// как LocalSource через BlueZ, либо Raw — сырые AD-структуры (до 62 байт:
-// advertising + scan response), из которых поля восстанавливает
-// internal/advdata.
+// как LocalSource через BlueZ, либо Raw — сырые AD-структуры, из которых поля
+// восстанавливает internal/advdata.
 type Advertisement struct {
 	Addr         string
 	Name         string
@@ -417,12 +448,13 @@ type BleStatus struct {
 const (
 	SourceTypeLocal   = "local"
 	SourceTypeESPHome = "esphome"
+	SourceTypeAdv2Eth = "adv2eth"
 )
 
 // SourceStatus describes one advertisement source in status/ble.
 type SourceStatus struct {
 	ID     string `json:"id"`
-	Type   string `json:"type"`           // SourceTypeLocal or SourceTypeESPHome
+	Type   string `json:"type"`           // SourceTypeLocal, SourceTypeESPHome or SourceTypeAdv2Eth
 	Online bool   `json:"online"`         // connected (proxy) or scanning (adapter)
 	Host   string `json:"host,omitempty"` // proxy address
 	// Name, Version, Model and FeatureFlags come from the proxy's DeviceInfo.

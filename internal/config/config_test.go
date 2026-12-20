@@ -56,6 +56,60 @@ func TestLoadConfigSources(t *testing.T) {
 	}
 }
 
+func TestLoadConfigAdv2EthSources(t *testing.T) {
+	path := writeTemp(t, `{"ble": {"enabled": false}, "adv2eth": [
+  {"host": " 192.168.1.50 "},
+  {"name": "Kitchen BLE", "host": "adv2eth.lan", "port": 1001}
+]}`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []types.Adv2EthSourceConfig{
+		{Host: "192.168.1.50", Port: types.Adv2EthDefaultPort},
+		{Host: "adv2eth.lan", Port: 1001, Name: "Kitchen BLE"},
+	}
+	if len(cfg.Adv2Eth) != len(want) {
+		t.Fatalf("adv2eth sources = %+v", cfg.Adv2Eth)
+	}
+	for i := range want {
+		if cfg.Adv2Eth[i] != want[i] {
+			t.Errorf("adv2eth[%d] = %+v, want %+v", i, cfg.Adv2Eth[i], want[i])
+		}
+	}
+	if cfg.LocalAdapterEnabled() {
+		t.Error("ble.enabled=false did not disable the local adapter")
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "homed-ble.conf")
+	if err := SaveConfig(cfg, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Adv2Eth) != len(want) || loaded.Adv2Eth[1] != want[1] {
+		t.Errorf("adv2eth sources after save/load = %+v", loaded.Adv2Eth)
+	}
+}
+
+func TestLoadConfigRejectsBadAdv2EthSources(t *testing.T) {
+	cases := map[string]string{
+		"missing host":      `{"adv2eth": [{}]}`,
+		"host with a space": `{"adv2eth": [{"host": "a b"}]}`,
+		"port out of range": `{"adv2eth": [{"host": "a", "port": 70000}]}`,
+		"repeated address":  `{"adv2eth": [{"host": "a"}, {"host": "A", "port": 1000}]}`,
+		"repeated name":     `{"adv2eth": [{"name": "Kitchen", "host": "a"}, {"name": "kitchen", "host": "b"}]}`,
+		"unusable name":     `{"adv2eth": [{"name": "!!!", "host": "a"}]}`,
+	}
+	for name, fixture := range cases {
+		if _, err := LoadConfig(writeTemp(t, fixture)); err == nil {
+			t.Errorf("%s: configuration accepted", name)
+		}
+	}
+}
+
 // The key of a source is the base64 form of 32 bytes; sources without a key
 // (every configuration written before keys existed) stay valid.
 func TestLoadConfigSourceKey(t *testing.T) {

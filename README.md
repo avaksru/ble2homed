@@ -189,6 +189,9 @@ go build -o homed-ble ./cmd/ble2homed
     { "host": "192.168.1.50" },
     { "host": "192.168.1.51", "name": "bedroom", "key": "BASE64_KEY" }
   ],
+  "adv2eth": [
+    { "host": "192.168.1.60", "name": "garage" }
+  ],
   "discovery": { "mdns": true, "interfaces": ["br-lan"] },
   "web": { "enabled": false, "port": 8081 },
   "presence_timeout": 60,
@@ -209,6 +212,7 @@ go build -o homed-ble ./cmd/ble2homed
 | `ble.enabled` | локальный адаптер: `false` выключает; без ключа адаптер включён |
 | `ble.scan_interval`, `ble.restart_pause` | интервалы сканирования в секундах |
 | `sources` | список ESPHome Bluetooth proxy |
+| `adv2eth` | список источников WCHBLE2ETH по TCP (порт по умолчанию `1000`) |
 | `discovery` | автообнаружение прокси по mDNS |
 | `database_path` | файл базы устройств, по умолчанию `/opt/homed-ble/database.json` |
 | `presence_timeout` | через сколько секунд устройство считается offline; `0` — не проверяется |
@@ -247,6 +251,23 @@ go build -o homed-ble ./cmd/ble2homed
 
 - `host` (обязательно) — IP-адрес или имя хоста прокси; `port` — порт API, по умолчанию `6053`.
 - `key` — ключ шифрования устройства в base64.
+
+### WCHBLE2ETH (CH32V208W)
+
+Устройство с прошивкой [WCHBLE2ETH adv2eth](https://github.com/pvvx/WCHBLE2ETH/tree/master/adv2eth) передаёт BLE-рекламу по TCP. Добавьте его адрес в отдельный список `adv2eth`:
+
+```json
+{
+  "ble": { "enabled": false },
+  "adv2eth": [
+    { "host": "192.168.1.60", "name": "garage" }
+  ]
+}
+```
+
+`host` — IP-адрес или имя устройства, `port` — TCP-порт (по умолчанию `1000`), `name` — необязательное имя источника. Закрепите адрес платы в DHCP, чтобы он не менялся. Источник переподключается автоматически. `ble.enabled: false` отключает локальный Bluetooth-адаптер; источники ESPHome и WCHBLE2ETH при этом продолжают работать.
+
+Плата передаёт сырые BLE-рекламы, а `ble2homed` разбирает только форматы, поддержанные его BLE-парсером. Для добавления новых устройств используйте обычный режим `permitJoin` HOMEd. Устройство не поддерживает подключение к датчикам по GATT.
 
 ### Автообнаружение прокси (mDNS)
 

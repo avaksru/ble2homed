@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/avaksru/ble2homed/internal/adv2eth"
 	"github.com/avaksru/ble2homed/internal/ble"
 	"github.com/avaksru/ble2homed/internal/config"
 	"github.com/avaksru/ble2homed/internal/discovery"
@@ -351,7 +352,7 @@ func newLocalSource(cfg *types.BLEConfig) (source.Source, error) {
 
 // makeSources builds the advertisement sources from the configuration. The
 // local adapter is created unless "ble": {"enabled": false} is set; when it
-// is not available but ESPHome proxies are configured, a warning is logged
+// is not available but network sources are configured, a warning is logged
 // instead of failing, as on a router without a Bluetooth adapter. With
 // "enabled": false the adapter is not touched at all.
 func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Source, error)) ([]source.Source, error) {
@@ -359,10 +360,10 @@ func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Sour
 	if cfg.LocalAdapterEnabled() {
 		local, err := newLocal(&cfg.BLE)
 		if err != nil {
-			if len(cfg.Sources) == 0 && !cfg.Discovery.MDNS {
+			if len(cfg.Sources) == 0 && len(cfg.Adv2Eth) == 0 && !cfg.Discovery.MDNS {
 				return nil, fmt.Errorf("failed to create BLE scanner: %w", err)
 			}
-			log.Warn().Err(err).Msg("Local BLE adapter is not available, using only ESPHome proxies")
+			log.Warn().Err(err).Msg("Local BLE adapter is not available, using only network sources")
 		} else {
 			sources = append(sources, local)
 		}
@@ -375,8 +376,15 @@ func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Sour
 		}
 		sources = append(sources, proxy)
 	}
+	for i := range cfg.Adv2Eth {
+		tcpSource, err := adv2eth.New(&cfg.Adv2Eth[i], log.Logger)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create WCHBLE2ETH source: %w", err)
+		}
+		sources = append(sources, tcpSource)
+	}
 	if len(sources) == 0 && !cfg.Discovery.MDNS {
-		return nil, errors.New("no advertisement sources: configure \"sources\", \"discovery\" or enable the local adapter")
+		return nil, errors.New("no advertisement sources: configure \"sources\" or \"adv2eth\", enable \"discovery\" or enable the local adapter")
 	}
 	return sources, nil
 }

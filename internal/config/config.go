@@ -215,10 +215,41 @@ func validateConfig(config *types.Config) error {
 	if err := validateSources(config.Sources); err != nil {
 		return err
 	}
+	if err := validateAdv2EthSources(config.Adv2Eth); err != nil {
+		return err
+	}
 	if err := config.Discovery.Normalize(); err != nil {
 		return err
 	}
 
+	return nil
+}
+
+func validateAdv2EthSources(sources []types.Adv2EthSourceConfig) error {
+	ids, addrs := map[string]bool{}, map[string]bool{}
+	for i := range sources {
+		s := &sources[i]
+		if err := s.Normalize(); err != nil {
+			return fmt.Errorf("adv2eth[%d]: %w", i, err)
+		}
+		addr := strings.ToLower(s.Host) + ":" + strconv.Itoa(s.Port)
+		if addrs[addr] {
+			return fmt.Errorf("adv2eth[%d]: %s is listed more than once", i, addr)
+		}
+		addrs[addr] = true
+		name := s.Name
+		if name == "" {
+			name = s.Host
+		}
+		id := esphome.SourceID(name)
+		if id == "" {
+			return fmt.Errorf("adv2eth[%d]: source name %q has no usable characters", i, name)
+		}
+		if ids[id] {
+			return fmt.Errorf("adv2eth[%d]: source name %q is used by another source", i, name)
+		}
+		ids[id] = true
+	}
 	return nil
 }
 

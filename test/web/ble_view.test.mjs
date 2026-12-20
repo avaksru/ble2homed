@@ -43,6 +43,7 @@ test('feature flags', () => {
 test('source fields', () => {
     assert.equal(view.sourceType('local'), 'adapter');
     assert.equal(view.sourceType('esphome'), 'ESPHome');
+    assert.equal(view.sourceType('adv2eth'), 'WCHBLE2ETH');
     assert.equal(view.sourceKind({ type: 'esphome' }), 'ESPHome');
     assert.equal(view.sourceKind({ type: 'esphome', discovered: true }), 'ESPHome <span class="shade" title="found over mDNS">auto</span>');
     assert.equal(view.sourceKind({ type: 'local' }), 'adapter');

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/avaksru/ble2homed/internal/adv2eth"
 	"github.com/avaksru/ble2homed/internal/esphome"
 	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/pkg/types"
@@ -40,7 +41,7 @@ func proxies(hosts ...string) []types.ESPHomeSourceConfig {
 	return out
 }
 
-func kinds(t *testing.T, sources []source.Source) (local, esp int) {
+func kinds(t *testing.T, sources []source.Source) (local, esp, tcp int) {
 	t.Helper()
 	for _, s := range sources {
 		switch s.(type) {
@@ -48,11 +49,13 @@ func kinds(t *testing.T, sources []source.Source) (local, esp int) {
 			local++
 		case *esphome.ESPHomeSource:
 			esp++
+		case *adv2eth.Source:
+			tcp++
 		default:
 			t.Errorf("unexpected source %T", s)
 		}
 	}
-	return local, esp
+	return local, esp, tcp
 }
 
 func TestMakeSourcesLocalAndProxies(t *testing.T) {
@@ -62,8 +65,8 @@ func TestMakeSourcesLocalAndProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, e := kinds(t, got); l != 1 || e != 2 || f.calls != 1 {
-		t.Errorf("local=%d esphome=%d opens=%d, want 1, 2, 1", l, e, f.calls)
+	if l, e, a := kinds(t, got); l != 1 || e != 2 || a != 0 || f.calls != 1 {
+		t.Errorf("local=%d esphome=%d adv2eth=%d opens=%d, want 1, 2, 0, 1", l, e, a, f.calls)
 	}
 }
 
@@ -75,8 +78,8 @@ func TestMakeSourcesProxiesOnlyDoesNotOpenAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, e := kinds(t, got); l != 0 || e != 2 || f.calls != 0 {
-		t.Errorf("local=%d esphome=%d opens=%d, want 0, 2, 0", l, e, f.calls)
+	if l, e, a := kinds(t, got); l != 0 || e != 2 || a != 0 || f.calls != 0 {
+		t.Errorf("local=%d esphome=%d adv2eth=%d opens=%d, want 0, 2, 0, 0", l, e, a, f.calls)
 	}
 }
 
@@ -87,8 +90,23 @@ func TestMakeSourcesMissingAdapterFallsBackToProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, e := kinds(t, got); l != 0 || e != 1 {
-		t.Errorf("local=%d esphome=%d, want 0, 1", l, e)
+	if l, e, a := kinds(t, got); l != 0 || e != 1 || a != 0 {
+		t.Errorf("local=%d esphome=%d adv2eth=%d, want 0, 1, 0", l, e, a)
+	}
+}
+
+func TestMakeSourcesAdv2EthOnly(t *testing.T) {
+	off := false
+	cfg := &types.Config{
+		BLE:     types.BLEConfig{Enabled: &off},
+		Adv2Eth: []types.Adv2EthSourceConfig{{Host: "192.168.1.50"}},
+	}
+	got, err := makeSources(cfg, (&localFactory{}).open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, e, a := kinds(t, got); l != 0 || e != 0 || a != 1 {
+		t.Errorf("local=%d esphome=%d adv2eth=%d, want 0, 0, 1", l, e, a)
 	}
 }
 
@@ -103,6 +121,9 @@ func TestMakeSourcesErrors(t *testing.T) {
 	}
 	if _, err := makeSources(&types.Config{Sources: []types.ESPHomeSourceConfig{{Host: "x", Key: "short"}}}, (&localFactory{}).open); err == nil {
 		t.Error("an invalid key must fail")
+	}
+	if _, err := makeSources(&types.Config{Adv2Eth: []types.Adv2EthSourceConfig{{Host: ""}}}, (&localFactory{}).open); err == nil {
+		t.Error("an invalid WCHBLE2ETH source must fail")
 	}
 }
 
