@@ -70,16 +70,16 @@ func TestMakeSourcesLocalAndProxies(t *testing.T) {
 	}
 }
 
-func TestMakeSourcesProxiesOnlyDoesNotOpenAdapter(t *testing.T) {
+func TestMakeSourcesDisabledLocalAdapterRemainsVisible(t *testing.T) {
 	off := false
-	f := localFactory{err: errors.New("must not be called")}
+	f := localFactory{}
 	cfg := &types.Config{BLE: types.BLEConfig{Enabled: &off}, Sources: proxies("192.0.2.1", "192.0.2.2")}
 	got, err := makeSources(cfg, f.open)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, e, a := kinds(t, got); l != 0 || e != 2 || a != 0 || f.calls != 0 {
-		t.Errorf("local=%d esphome=%d adv2eth=%d opens=%d, want 0, 2, 0, 0", l, e, a, f.calls)
+	if l, e, a := kinds(t, got); l != 1 || e != 2 || a != 0 || f.calls != 1 {
+		t.Errorf("local=%d esphome=%d adv2eth=%d opens=%d, want 1, 2, 0, 1", l, e, a, f.calls)
 	}
 }
 
@@ -105,19 +105,22 @@ func TestMakeSourcesAdv2EthOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, e, a := kinds(t, got); l != 0 || e != 0 || a != 1 {
-		t.Errorf("local=%d esphome=%d adv2eth=%d, want 0, 0, 1", l, e, a)
+	if l, e, a := kinds(t, got); l != 1 || e != 0 || a != 1 {
+		t.Errorf("local=%d esphome=%d adv2eth=%d, want 1, 0, 1", l, e, a)
 	}
 }
 
 func TestMakeSourcesErrors(t *testing.T) {
 	off := false
 	f := localFactory{err: errors.New("no adapter")}
-	if _, err := makeSources(&types.Config{}, f.open); err == nil {
-		t.Error("a missing adapter without proxies must fail")
+	if got, err := makeSources(&types.Config{}, f.open); err != nil || len(got) != 0 {
+		t.Errorf("missing local adapter should allow startup without sources: %v, %v", got, err)
 	}
-	if _, err := makeSources(&types.Config{BLE: types.BLEConfig{Enabled: &off}}, f.open); err == nil {
-		t.Error("no sources at all must fail")
+	if got, err := makeSources(&types.Config{BLE: types.BLEConfig{Enabled: &off}}, f.open); err != nil || len(got) != 0 {
+		t.Errorf("disabled local adapter should allow startup without an adapter: %v, %v", got, err)
+	}
+	if got, err := makeSources(&types.Config{BLE: types.BLEConfig{Enabled: &off}}, (&localFactory{}).open); err != nil || len(got) != 1 {
+		t.Errorf("disabled local adapter should remain available in the source list: %v, %v", got, err)
 	}
 	if _, err := makeSources(&types.Config{Sources: []types.ESPHomeSourceConfig{{Host: "x", Key: "short"}}}, (&localFactory{}).open); err == nil {
 		t.Error("an invalid key must fail")
@@ -132,11 +135,46 @@ func TestMakeSourcesDiscoveryOnly(t *testing.T) {
 	off := false
 	disc := types.DiscoveryConfig{MDNS: true}
 	got, err := makeSources(&types.Config{BLE: types.BLEConfig{Enabled: &off}, Discovery: disc}, (&localFactory{}).open)
-	if err != nil || len(got) != 0 {
-		t.Fatalf("discovery only: %v, %v", got, err)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("discovery with disabled local adapter: %v, %v", got, err)
 	}
 	f := localFactory{err: errors.New("no adapter")}
 	if _, err := makeSources(&types.Config{Discovery: disc}, f.open); err != nil {
 		t.Errorf("missing adapter with discovery: %v", err)
+	}
+}
+
+func TestBLECommandHandlerAddsProxyConfigurations(t *testing.T) {
+	var gotESPHome types.ESPHomeSourceConfig
+	var gotAdv2Eth types.Adv2EthSourceConfig
+	handler := &BLECommandHandler{
+		addSource: func(esp types.ESPHomeSourceConfig, adv types.Adv2EthSourceConfig) error {
+			gotESPHome, gotAdv2Eth = esp, adv
+			return nil
+		},
+	}
+
+	err := handler.AddSource(map[string]interface{}{
+		"type": "esphome", "host": "proxy.lan", "port": float64(6053),
+		"name": "living room", "keepalive": float64(30), "passive_scan": true,
+		"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+	})
+	if err != nil {
+		t.Fatalf("AddSource ESPHome: %v", err)
+	}
+	if gotESPHome.Host != "proxy.lan" || gotESPHome.Name != "living room" ||
+		gotESPHome.Port != 6053 || gotESPHome.Keepalive != 30 || !gotESPHome.PassiveScan ||
+		gotESPHome.Key == "" {
+		t.Fatalf("ESPHome config = %+v", gotESPHome)
+	}
+
+	err = handler.AddSource(map[string]interface{}{
+		"type": "adv2eth", "host": "192.0.2.50", "name": "garage",
+	})
+	if err != nil {
+		t.Fatalf("AddSource WCHBLE2ETH: %v", err)
+	}
+	if gotAdv2Eth.Host != "192.0.2.50" || gotAdv2Eth.Name != "garage" || gotAdv2Eth.Port != types.Adv2EthDefaultPort {
+		t.Fatalf("WCHBLE2ETH config = %+v", gotAdv2Eth)
 	}
 }

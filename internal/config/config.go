@@ -69,7 +69,9 @@ func LoadConfig(path string) (*types.Config, error) {
 	// Если файл не найден, используем дефолтный конфиг
 	if path == "" || !fileExists(path) {
 		fmt.Println("Config file not found, using default configuration")
-		return DefaultConfig(), nil
+		config := DefaultConfig()
+		config.ConfigFilePath = path
+		return config, nil
 	}
 
 	data, err := os.ReadFile(path)
@@ -78,6 +80,7 @@ func LoadConfig(path string) (*types.Config, error) {
 	}
 
 	config := DefaultConfig()
+	config.ConfigFilePath = path
 
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {

@@ -1,0 +1,26 @@
+<div class="title"><span>Add Bluetooth proxy</span></div>
+<form>
+    <label>Proxy type:</label>
+    <select name="type">
+        <option value="esphome">ESPHome Bluetooth proxy</option>
+        <option value="adv2eth">WCHBLE2ETH (CH32V208W)</option>
+    </select>
+    <label>Host or IP address:</label>
+    <input type="text" name="host" required>
+    <label>Port:</label>
+    <input type="number" name="port" min="1" max="65535">
+    <label>Name (optional):</label>
+    <input type="text" name="name">
+    <div class="esphomeSettings">
+        <label>Keepalive (seconds):</label>
+        <input type="number" name="keepalive" min="5" max="3600" value="20">
+        <label class="checkbox"><input type="checkbox" name="passive_scan"> Passive scanning</label>
+        <label>Encryption key (base64, optional):</label>
+        <input type="password" name="key" autocomplete="new-password">
+    </div>
+</form>
+<div class="error" style="display: none"></div>
+<div class="buttons">
+    <button class="save"><i class="mdi-check-circle"></i> Add proxy</button>
+    <button class="cancel"><i class="mdi-close-circle"></i> Cancel</button>
+</div>

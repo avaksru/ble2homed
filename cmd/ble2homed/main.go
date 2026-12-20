@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -140,6 +142,9 @@ func run(ctx context.Context, cfg *types.Config) error {
 	if err := publisher.RefreshKnownDevicesFromDatabase(); err != nil {
 		return fmt.Errorf("failed to load known devices from database: %w", err)
 	}
+	if err := publisher.RefreshSourcesFromDatabase(); err != nil {
+		return fmt.Errorf("failed to load sources from database: %w", err)
+	}
 
 	// 4. Создаем discovery (Home Assistant MQTT Discovery)
 	hadiscovery := discovery.NewDiscovery(mqttClient, log.Logger, cfg.HomeAssistant, cfg.Publish.BasePrefix, cfg.KnownDevices)
@@ -155,9 +160,12 @@ func run(ctx context.Context, cfg *types.Config) error {
 	subscriber := mqtt.NewSubscriber(mqttClient, publisher, cfg.Publish.BasePrefix, log.Logger)
 
 	// Обработчик команд BLE
+	var bleConfigMu sync.RWMutex
 	commandHandler := &BLECommandHandler{
 		publisher: publisher,
 		logger:    log.Logger,
+		config:    cfg,
+		configMu:  &bleConfigMu,
 	}
 
 	mqttClient.SetConnectHandler(func() {
@@ -187,15 +195,30 @@ func run(ctx context.Context, cfg *types.Config) error {
 	if err != nil {
 		return err
 	}
+	for _, src := range sources {
+		if local, ok := src.(*ble.LocalSource); ok {
+			commandHandler.local = local
+			break
+		}
+	}
 	monitor := source.NewMonitor(sources)
+	sourcesMu := sync.RWMutex{}
+	sourcesByID := make(map[string]source.Source, len(sources))
+	for _, src := range sources {
+		sourcesByID[src.ID()] = src
+	}
 	merger := source.NewMerger(source.MergerConfig{})
 	publisher.SetSourceStatus(monitor.Snapshot)
 	publisher.SetDeviceLinks(merger.Links)
 
 	// Обработчик advertising данных
 	handleAdv := func(adv types.Advertisement) {
+		bleConfigMu.RLock()
+		bleConfig := cfg.BLE
+		bleConfigMu.RUnlock()
+
 		// Автообнаружение брелков iTAG (только при включенном permitJoin)
-		isITAG := parser.IsITAGAdvertisement(adv, cfg.BLE.ITAGNames)
+		isITAG := parser.IsITAGAdvertisement(adv, bleConfig.ITAGNames)
 
 		var parsed map[string]types.ParsedValue
 		if isITAG {
@@ -203,7 +226,7 @@ func run(ctx context.Context, cfg *types.Config) error {
 			parsed = make(map[string]types.ParsedValue)
 		} else {
 			// Парсим данные с поддержкой bindkey для Xiaomi устройств
-			parsed = parser.ParseBLEDataWithBindKey(adv, &cfg.BLE, func(mac string) string {
+			parsed = parser.ParseBLEDataWithBindKey(adv, &bleConfig, func(mac string) string {
 				normalizedMAC := types.NormalizeMACForTopic(mac)
 				if device, exists := cfg.KnownDevices[normalizedMAC]; exists {
 					return device.BindKey
@@ -294,11 +317,28 @@ func run(ctx context.Context, cfg *types.Config) error {
 			handle(adv)
 		})
 	}
-	defer stopSources(sources)
+	defer func() {
+		sourcesMu.RLock()
+		activeSources := make([]source.Source, 0, len(sourcesByID))
+		for _, src := range sourcesByID {
+			activeSources = append(activeSources, src)
+		}
+		sourcesMu.RUnlock()
+		for _, src := range activeSources {
+			src.Stop()
+		}
+	}()
 
 	// Proxies found over mDNS are added and removed while running.
+	var manager *proxydiscovery.Manager
 	if cfg.Discovery.MDNS {
-		manager := newDiscoveryManager(cfg, sources, func(p proxydiscovery.Proxy) {
+		manager = newDiscoveryManager(cfg, sources, publisher, func(p proxydiscovery.Proxy) {
+			if err := publisher.AddESPHomeSource(p.SourceConfig()); err != nil {
+				log.Error().Err(err).Str("source", p.ID()).Msg("Failed to persist discovered ESPHome source")
+			}
+			sourcesMu.Lock()
+			sourcesByID[p.ID()] = p
+			sourcesMu.Unlock()
 			if n, ok := p.(source.StateNotifier); ok {
 				n.OnStateChange(sourceStateChanged)
 			}
@@ -312,6 +352,9 @@ func run(ctx context.Context, cfg *types.Config) error {
 			})
 			sourceStateChanged()
 		}, func(p proxydiscovery.Proxy) {
+			sourcesMu.Lock()
+			delete(sourcesByID, p.ID())
+			sourcesMu.Unlock()
 			monitor.Remove(p)
 			p.Stop()
 			sourceStateChanged()
@@ -321,6 +364,123 @@ func run(ctx context.Context, cfg *types.Config) error {
 			defer wg.Done()
 			manager.Run(ctx)
 		}()
+	}
+	commandHandler.removeSource = func(id string) error {
+		sourcesMu.RLock()
+		src := sourcesByID[id]
+		sourcesMu.RUnlock()
+		if src == nil {
+			return fmt.Errorf("source not found: %s", id)
+		}
+		var status *types.SourceStatus
+		for _, current := range monitor.Snapshot() {
+			if current.ID == id {
+				copy := current
+				status = &copy
+				break
+			}
+		}
+		if status == nil {
+			return fmt.Errorf("source status not found: %s", id)
+		}
+		if status.Type == types.SourceTypeLocal {
+			return errors.New("the local BLE adapter cannot be removed")
+		}
+		if err := publisher.RemoveSource(*status); err != nil {
+			return fmt.Errorf("persist source removal: %w", err)
+		}
+		if manager != nil && manager.RemoveSource(id) {
+			return nil
+		}
+		if manager != nil {
+			manager.RemoveStatic(id)
+		}
+		sourcesMu.Lock()
+		delete(sourcesByID, id)
+		sourcesMu.Unlock()
+		monitor.Remove(src)
+		src.Stop()
+		sourceStateChanged()
+		return nil
+	}
+	commandHandler.addSource = func(esphomeConfig types.ESPHomeSourceConfig, adv2ethConfig types.Adv2EthSourceConfig) error {
+		var src source.Source
+		var persist func() error
+		switch {
+		case esphomeConfig.Host != "":
+			proxy, err := esphome.New(&esphomeConfig, log.Logger,
+				esphome.WithClientInfo("ble2homed "+version))
+			if err != nil {
+				return err
+			}
+			src = proxy
+			persist = func() error { return publisher.AddESPHomeSource(proxy.SourceConfig()) }
+		case adv2ethConfig.Host != "":
+			proxy, err := adv2eth.New(&adv2ethConfig, log.Logger)
+			if err != nil {
+				return err
+			}
+			src = proxy
+			persist = func() error { return publisher.AddAdv2EthSource(adv2ethConfig) }
+		default:
+			return errors.New("source host is required")
+		}
+
+		status := sourceStatus(src)
+		sourcesMu.Lock()
+		if _, exists := sourcesByID[src.ID()]; exists {
+			sourcesMu.Unlock()
+			src.Stop()
+			return fmt.Errorf("source already exists: %s", src.ID())
+		}
+		for _, current := range sourcesByID {
+			currentStatus := sourceStatus(current)
+			if currentStatus.Type == status.Type && currentStatus.Host != "" && strings.EqualFold(currentStatus.Host, status.Host) {
+				sourcesMu.Unlock()
+				src.Stop()
+				return fmt.Errorf("source endpoint already exists: %s", status.Host)
+			}
+		}
+		sourcesByID[src.ID()] = src
+		sourcesMu.Unlock()
+
+		if manager != nil {
+			if static, ok := src.(proxydiscovery.Static); ok {
+				manager.AddStatic(static)
+			}
+		}
+		if notifier, ok := src.(source.StateNotifier); ok {
+			notifier.OnStateChange(sourceStateChanged)
+		}
+		observe := monitor.Add(src)
+		if err := src.Start(ctx); err != nil {
+			monitor.Remove(src)
+			if manager != nil {
+				manager.RemoveStatic(src.ID())
+			}
+			sourcesMu.Lock()
+			delete(sourcesByID, src.ID())
+			sourcesMu.Unlock()
+			src.Stop()
+			return fmt.Errorf("start source %s: %w", src.ID(), err)
+		}
+		if err := persist(); err != nil {
+			monitor.Remove(src)
+			if manager != nil {
+				manager.RemoveStatic(src.ID())
+			}
+			sourcesMu.Lock()
+			delete(sourcesByID, src.ID())
+			sourcesMu.Unlock()
+			src.Stop()
+			return fmt.Errorf("save source %s: %w", src.ID(), err)
+		}
+		go source.Run(ctx, src, log.Logger, func(adv types.Advertisement) {
+			observe()
+			handle(adv)
+		})
+		sourceStateChanged()
+		return nil
 	}
 
 	// 7. Запускаем веб-сервер
@@ -345,6 +505,13 @@ func run(ctx context.Context, cfg *types.Config) error {
 	return nil
 }
 
+func sourceStatus(src source.Source) types.SourceStatus {
+	if reporter, ok := src.(source.StatusReporter); ok {
+		return reporter.Status()
+	}
+	return types.SourceStatus{ID: src.ID()}
+}
+
 // newLocalSource opens the local adapter; tests replace it.
 func newLocalSource(cfg *types.BLEConfig) (source.Source, error) {
 	return ble.NewLocalSource(cfg, log.Logger)
@@ -352,18 +519,23 @@ func newLocalSource(cfg *types.BLEConfig) (source.Source, error) {
 
 // makeSources builds the advertisement sources from the configuration. The
 // local adapter is created unless "ble": {"enabled": false} is set; when it
-// is not available but network sources are configured, a warning is logged
-// instead of failing, as on a router without a Bluetooth adapter. With
-// "enabled": false the adapter is not touched at all.
+// is not available, a warning is logged and the daemon continues with any
+// configured network sources (or waits for a source to be added from the UI).
+// When present, a disabled local source remains visible so it can be re-enabled
+// from the web UI.
 func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Source, error)) ([]source.Source, error) {
 	var sources []source.Source
 	if cfg.LocalAdapterEnabled() {
 		local, err := newLocal(&cfg.BLE)
 		if err != nil {
-			if len(cfg.Sources) == 0 && len(cfg.Adv2Eth) == 0 && !cfg.Discovery.MDNS {
-				return nil, fmt.Errorf("failed to create BLE scanner: %w", err)
-			}
-			log.Warn().Err(err).Msg("Local BLE adapter is not available, using only network sources")
+			log.Warn().Err(err).Msg("Local BLE adapter is not available; continuing without local scanning")
+		} else {
+			sources = append(sources, local)
+		}
+	} else {
+		local, err := newLocal(&cfg.BLE)
+		if err != nil {
+			log.Warn().Err(err).Msg("Local BLE adapter is not available; local scanning controls are unavailable")
 		} else {
 			sources = append(sources, local)
 		}
@@ -383,15 +555,12 @@ func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Sour
 		}
 		sources = append(sources, tcpSource)
 	}
-	if len(sources) == 0 && !cfg.Discovery.MDNS {
-		return nil, errors.New("no advertisement sources: configure \"sources\" or \"adv2eth\", enable \"discovery\" or enable the local adapter")
-	}
 	return sources, nil
 }
 
 // newDiscoveryManager creates the mDNS discovery of ESPHome proxies; the
 // configured proxies among sources are not added twice.
-func newDiscoveryManager(cfg *types.Config, sources []source.Source, add, remove func(proxydiscovery.Proxy)) *proxydiscovery.Manager {
+func newDiscoveryManager(cfg *types.Config, sources []source.Source, publisher *mqtt.Publisher, add, remove func(proxydiscovery.Proxy)) *proxydiscovery.Manager {
 	var static []proxydiscovery.Static
 	for _, src := range sources {
 		if s, ok := src.(proxydiscovery.Static); ok {
@@ -400,7 +569,7 @@ func newDiscoveryManager(cfg *types.Config, sources []source.Source, add, remove
 	}
 	logger := log.Logger.With().Str("component", "mdns").Logger()
 	log.Info().Strs("interfaces", cfg.Discovery.Interfaces).Int("interval", cfg.Discovery.Interval).
-		Msg("mDNS discovery of ESPHome Bluetooth proxies is on")
+		Msg("mDNS discovery is configured; queries run only while Permit Join is enabled")
 	return proxydiscovery.New(proxydiscovery.Options{
 		Config:  cfg.Discovery,
 		Browser: &proxydiscovery.MDNSBrowser{Interfaces: cfg.Discovery.Interfaces, Logger: logger},
@@ -411,7 +580,11 @@ func newDiscoveryManager(cfg *types.Config, sources []source.Source, add, remove
 			}
 			return esphome.New(&c, log.Logger, opts...)
 		},
-		Static: static,
+		Static:  static,
+		Enabled: publisher.IsPermitJoin,
+		Skip: func(node proxydiscovery.Node) bool {
+			return publisher.IsSourceRemoved(types.SourceTypeESPHome, node.Addr, node.Port, node.Name)
+		},
 		Add:    add,
 		Remove: remove,
 		Logger: logger,
@@ -488,8 +661,123 @@ func periodicTasks(ctx context.Context, publisher *mqtt.Publisher, hadiscovery *
 
 // BLECommandHandler — обработчик команд BLE
 type BLECommandHandler struct {
-	publisher *mqtt.Publisher
-	logger    zerolog.Logger
+	publisher    *mqtt.Publisher
+	logger       zerolog.Logger
+	config       *types.Config
+	configMu     *sync.RWMutex
+	local        *ble.LocalSource
+	addSource    func(types.ESPHomeSourceConfig, types.Adv2EthSourceConfig) error
+	removeSource func(string) error
+}
+
+func (h *BLECommandHandler) AddSource(data map[string]interface{}) error {
+	if h.addSource == nil {
+		return errors.New("source management is unavailable")
+	}
+	var request struct {
+		Type        string `json:"type"`
+		Host        string `json:"host"`
+		Port        int    `json:"port"`
+		Name        string `json:"name"`
+		Keepalive   int    `json:"keepalive"`
+		PassiveScan bool   `json:"passive_scan"`
+		Key         string `json:"key"`
+	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("encode source configuration: %w", err)
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return fmt.Errorf("invalid source configuration: %w", err)
+	}
+
+	switch request.Type {
+	case types.SourceTypeESPHome:
+		cfg := types.ESPHomeSourceConfig{
+			Host: request.Host, Port: request.Port, Name: request.Name,
+			Keepalive: request.Keepalive, PassiveScan: request.PassiveScan, Key: request.Key,
+		}
+		if err := cfg.Normalize(); err != nil {
+			return err
+		}
+		return h.addSource(cfg, types.Adv2EthSourceConfig{})
+	case types.SourceTypeAdv2Eth:
+		cfg := types.Adv2EthSourceConfig{Host: request.Host, Port: request.Port, Name: request.Name}
+		if err := cfg.Normalize(); err != nil {
+			return err
+		}
+		return h.addSource(types.ESPHomeSourceConfig{}, cfg)
+	default:
+		return fmt.Errorf("unsupported Bluetooth proxy type %q", request.Type)
+	}
+}
+
+func (h *BLECommandHandler) HandleBLEConfig(data map[string]interface{}) error {
+	var update struct {
+		Enabled      *bool `json:"enabled"`
+		ScanInterval *int  `json:"scan_interval"`
+		RestartPause *int  `json:"restart_pause"`
+	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("encode BLE configuration update: %w", err)
+	}
+	if err := json.Unmarshal(payload, &update); err != nil {
+		return fmt.Errorf("invalid BLE configuration update: %w", err)
+	}
+	if update.Enabled == nil && update.ScanInterval == nil && update.RestartPause == nil {
+		return errors.New("BLE configuration update has no supported fields")
+	}
+	if h.local == nil || h.config == nil {
+		return errors.New("local BLE source is unavailable")
+	}
+	if h.configMu != nil {
+		h.configMu.Lock()
+		defer h.configMu.Unlock()
+	}
+
+	previous := h.config.BLE
+	next := previous
+	if update.Enabled != nil {
+		enabled := *update.Enabled
+		next.Enabled = &enabled
+	}
+	if update.ScanInterval != nil {
+		next.ScanInterval = *update.ScanInterval
+	}
+	if update.RestartPause != nil {
+		next.RestartPause = *update.RestartPause
+	}
+	if next.ScanInterval < 0 || next.RestartPause < 0 {
+		return errors.New("scan interval and restart pause must be zero or greater")
+	}
+	if err := h.local.UpdateConfig(next); err != nil {
+		return fmt.Errorf("apply local BLE settings: %w", err)
+	}
+
+	h.config.BLE = next
+	path := h.config.ConfigFilePath
+	if path == "" {
+		path = "/etc/homed/homed-ble.conf"
+	}
+	if err := config.SaveConfig(h.config, path); err != nil {
+		h.config.BLE = previous
+		if rollbackErr := h.local.UpdateConfig(previous); rollbackErr != nil {
+			return errors.Join(fmt.Errorf("save BLE configuration: %w", err),
+				fmt.Errorf("restore previous BLE settings: %w", rollbackErr))
+		}
+		return fmt.Errorf("save BLE configuration: %w", err)
+	}
+	h.config.ConfigFilePath = path
+	h.publisher.PublishBleStatusNow()
+	return nil
+}
+
+func (h *BLECommandHandler) RemoveSource(id string) error {
+	if h.removeSource == nil {
+		return errors.New("source management is unavailable")
+	}
+	return h.removeSource(id)
 }
 
 func (h *BLECommandHandler) HandleWrite(mac, service, char string, payload []byte) error {

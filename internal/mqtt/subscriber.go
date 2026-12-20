@@ -87,7 +87,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 			if err := handler.HandleWrite(mac, service, char, payload); err != nil {
 				s.logger.Error().Err(err).Msg("Failed to handle write command")
 			} else {
-s.publisher.PublishCommandResponse(mac, service, char, payload, "written")
+				s.publisher.PublishCommandResponse(mac, service, char, payload, "written")
 			}
 			return
 		}
@@ -99,7 +99,7 @@ s.publisher.PublishCommandResponse(mac, service, char, payload, "written")
 			if err != nil {
 				s.logger.Error().Err(err).Msg("Failed to handle read command")
 			} else {
-s.publisher.PublishCommandResponse(mac, service, char, data, "data")
+				s.publisher.PublishCommandResponse(mac, service, char, data, "data")
 			}
 			return
 		}
@@ -120,7 +120,7 @@ s.publisher.PublishCommandResponse(mac, service, char, data, "data")
 			if err := handler.HandlePing(mac); err != nil {
 				s.logger.Error().Err(err).Msg("Failed to handle ping command")
 			} else {
-s.publisher.PublishCommandResponse(mac, "", "", nil, "pong")
+				s.publisher.PublishCommandResponse(mac, "", "", nil, "pong")
 			}
 			return
 		}
@@ -157,8 +157,8 @@ s.publisher.PublishCommandResponse(mac, "", "", nil, "pong")
 					s.logger.Error().Err(err).Str("device", deviceID).Msg("Failed to remove device")
 					return
 				}
-s.publisher.PublishEvent("ble", map[string]string{"device": removedID, "event": "removed"})
-s.publisher.PublishBleStatusNow()
+				s.publisher.PublishEvent("ble", map[string]string{"device": removedID, "event": "removed"})
+				s.publisher.PublishBleStatusNow()
 				return
 
 			case "updateDevice":
@@ -177,8 +177,60 @@ s.publisher.PublishBleStatusNow()
 					return
 				}
 
-s.publisher.PublishEvent("ble", map[string]string{"device": deviceID, "event": "updated"})
-s.publisher.PublishBleStatusNow()
+				s.publisher.PublishEvent("ble", map[string]string{"device": deviceID, "event": "updated"})
+				s.publisher.PublishBleStatusNow()
+				return
+
+			case "removeSource":
+				if deviceID == "" {
+					s.logger.Warn().Msg("removeSource command missing source identifier")
+					return
+				}
+				sourceHandler, ok := handler.(interface{ RemoveSource(string) error })
+				if !ok {
+					s.logger.Error().Msg("Source removal is not supported by the command handler")
+					return
+				}
+				if err := sourceHandler.RemoveSource(deviceID); err != nil {
+					s.logger.Error().Err(err).Str("source", deviceID).Msg("Failed to remove advertisement source")
+					return
+				}
+				s.publisher.PublishEvent("ble", map[string]string{"source": deviceID, "event": "removed"})
+				s.publisher.PublishBleStatusNow()
+				return
+
+			case "addSource":
+				if len(cmd.Data) == 0 {
+					s.logger.Warn().Msg("addSource command missing source configuration")
+					return
+				}
+				sourceHandler, ok := handler.(interface {
+					AddSource(map[string]interface{}) error
+				})
+				if !ok {
+					s.logger.Error().Msg("Source addition is not supported by the command handler")
+					return
+				}
+				if err := sourceHandler.AddSource(cmd.Data); err != nil {
+					s.logger.Error().Err(err).Msg("Failed to add Bluetooth proxy source")
+					return
+				}
+				s.publisher.PublishEvent("ble", map[string]string{"event": "source_added"})
+				s.publisher.PublishBleStatusNow()
+				return
+
+			case "updateBLEConfig":
+				configHandler, ok := handler.(interface {
+					HandleBLEConfig(map[string]interface{}) error
+				})
+				if !ok {
+					s.logger.Error().Msg("BLE configuration updates are not supported by the command handler")
+					return
+				}
+				if err := configHandler.HandleBLEConfig(cmd.Data); err != nil {
+					s.logger.Error().Err(err).Msg("Failed to update local BLE configuration")
+					return
+				}
 				return
 
 			case "getProperties":
@@ -233,7 +285,7 @@ s.publisher.PublishBleStatusNow()
 	}
 
 	topics := map[string]byte{
-		fmt.Sprintf("%s/command/ble", s.base):  1,		
+		fmt.Sprintf("%s/command/ble", s.base): 1,
 	}
 
 	if err := s.client.SubscribeMultiple(topics, messageHandler); err != nil {

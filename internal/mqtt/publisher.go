@@ -4,12 +4,15 @@ import (
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/avaksru/ble2homed/internal/esphome"
 	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/pkg/types"
 	"github.com/rs/zerolog"
@@ -33,6 +36,9 @@ type Publisher struct {
 	sourceStatus        func() []types.SourceStatus
 	deviceLinks         func(mac string) map[string]int
 	lastDeviceAddedTime time.Time
+	permitJoinMu        sync.RWMutex
+	sourceMu            sync.RWMutex
+	removedSources      map[string]bool
 }
 
 // NewPublisher — создание нового publisher
@@ -60,6 +66,7 @@ func NewPublisher(client *Client, config *types.Config, logger zerolog.Logger, v
 		maxDevices:         maxDevices,
 		version:            version,
 		permitJoin:         !config.OnlyKnownDevices,
+		removedSources:     make(map[string]bool),
 	}
 
 	// ✅ Загружаем все устройства из базы данных ОДИН РАЗ при старте
@@ -422,9 +429,28 @@ func (p *Publisher) GetAllDevices() map[string]*types.Device {
 
 // Config — получить конфигурацию
 type deviceDatabase struct {
-	Devices   []dbDevice `json:"devices"`
-	Timestamp int64      `json:"timestamp"`
-	Version   string     `json:"version"`
+	Devices        []dbDevice        `json:"devices"`
+	Sources        []dbSource        `json:"sources,omitempty"`
+	RemovedSources []dbRemovedSource `json:"removed_sources,omitempty"`
+	Timestamp      int64             `json:"timestamp"`
+	Version        string            `json:"version"`
+}
+
+type dbSource struct {
+	Type        string `json:"type"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Name        string `json:"name,omitempty"`
+	Keepalive   int    `json:"keepalive,omitempty"`
+	PassiveScan bool   `json:"passive_scan,omitempty"`
+	Key         string `json:"key,omitempty"`
+}
+
+type dbRemovedSource struct {
+	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 type dbDevice struct {
@@ -444,11 +470,15 @@ func (p *Publisher) Config() *types.Config {
 }
 
 func (p *Publisher) IsPermitJoin() bool {
+	p.permitJoinMu.RLock()
+	defer p.permitJoinMu.RUnlock()
 	return p.permitJoin
 }
 
 func (p *Publisher) SetPermitJoin(enabled bool) error {
+	p.permitJoinMu.Lock()
 	p.permitJoin = enabled
+	p.permitJoinMu.Unlock()
 	p.config.OnlyKnownDevices = !enabled
 
 	if !enabled {
@@ -458,6 +488,278 @@ func (p *Publisher) SetPermitJoin(enabled bool) error {
 	}
 
 	return nil
+}
+
+// RefreshSourcesFromDatabase adds saved network proxies to the startup config
+// and applies source removals recorded by the web UI.
+func (p *Publisher) RefreshSourcesFromDatabase() error {
+	p.dbMu.Lock()
+	db, err := p.loadDeviceDatabase()
+	p.dbMu.Unlock()
+	if err != nil {
+		return err
+	}
+
+	removed := make(map[string]bool, len(db.RemovedSources)*2)
+	for _, entry := range db.RemovedSources {
+		removed[sourceEndpointKey(entry.Type, entry.Host, entry.Port)] = true
+		if entry.ID != "" {
+			removed[sourceIDKey(entry.Type, entry.ID)] = true
+		}
+	}
+	p.sourceMu.Lock()
+	p.removedSources = removed
+	p.sourceMu.Unlock()
+
+	filtered := p.config.Sources[:0]
+	for _, cfg := range p.config.Sources {
+		if !removed[sourceEndpointKey(types.SourceTypeESPHome, cfg.Host, cfg.Port)] {
+			filtered = append(filtered, cfg)
+		}
+	}
+	p.config.Sources = filtered
+
+	addresses := make(map[string]bool, len(p.config.Sources)+len(db.Sources))
+	for _, cfg := range p.config.Sources {
+		addresses[sourceEndpointKey(types.SourceTypeESPHome, cfg.Host, cfg.Port)] = true
+	}
+	for _, cfg := range p.config.Adv2Eth {
+		addresses[sourceEndpointKey(types.SourceTypeAdv2Eth, cfg.Host, cfg.Port)] = true
+	}
+	filteredAdv2Eth := p.config.Adv2Eth[:0]
+	for _, cfg := range p.config.Adv2Eth {
+		if !removed[sourceEndpointKey(types.SourceTypeAdv2Eth, cfg.Host, cfg.Port)] {
+			filteredAdv2Eth = append(filteredAdv2Eth, cfg)
+		}
+	}
+	p.config.Adv2Eth = filteredAdv2Eth
+
+	for _, entry := range db.Sources {
+		key := sourceEndpointKey(entry.Type, entry.Host, entry.Port)
+		if removed[key] || addresses[key] {
+			continue
+		}
+		switch entry.Type {
+		case types.SourceTypeESPHome:
+			cfg := types.ESPHomeSourceConfig{
+				Host:        entry.Host,
+				Port:        entry.Port,
+				Name:        entry.Name,
+				Keepalive:   entry.Keepalive,
+				PassiveScan: entry.PassiveScan,
+				Key:         entry.Key,
+			}
+			if err := cfg.Normalize(); err != nil {
+				return fmt.Errorf("saved ESPHome source %q: %w", entry.Host, err)
+			}
+			p.config.Sources = append(p.config.Sources, cfg)
+		case types.SourceTypeAdv2Eth:
+			cfg := types.Adv2EthSourceConfig{Host: entry.Host, Port: entry.Port, Name: entry.Name}
+			if err := cfg.Normalize(); err != nil {
+				return fmt.Errorf("saved WCHBLE2ETH source %q: %w", entry.Host, err)
+			}
+			p.config.Adv2Eth = append(p.config.Adv2Eth, cfg)
+		default:
+			continue
+		}
+		addresses[key] = true
+	}
+	return nil
+}
+
+// AddESPHomeSource persists an ESPHome proxy in the saved source list.
+func (p *Publisher) AddESPHomeSource(cfg types.ESPHomeSourceConfig) error {
+	if err := cfg.Normalize(); err != nil {
+		return err
+	}
+	p.dbMu.Lock()
+	defer p.dbMu.Unlock()
+	db, err := p.loadDeviceDatabase()
+	if err != nil {
+		return err
+	}
+	key := sourceEndpointKey(types.SourceTypeESPHome, cfg.Host, cfg.Port)
+	updated := false
+	for i := range db.Sources {
+		if sourceEndpointKey(db.Sources[i].Type, db.Sources[i].Host, db.Sources[i].Port) == key {
+			db.Sources[i] = dbSourceFromESPHome(cfg)
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		db.Sources = append(db.Sources, dbSourceFromESPHome(cfg))
+	}
+	db.RemovedSources = removeSourceTombstone(db.RemovedSources, types.SourceTypeESPHome, cfg.Host, cfg.Port)
+	if cfg.Name != "" {
+		tombstones := db.RemovedSources[:0]
+		for _, entry := range db.RemovedSources {
+			if entry.Type != types.SourceTypeESPHome || sourceIDKey(entry.Type, entry.ID) != sourceIDKey(types.SourceTypeESPHome, cfg.Name) {
+				tombstones = append(tombstones, entry)
+			}
+		}
+		db.RemovedSources = tombstones
+	}
+	db.Timestamp = time.Now().Unix()
+	db.Version = p.version
+	if err := p.saveDeviceDatabase(db); err != nil {
+		return err
+	}
+	p.sourceMu.Lock()
+	delete(p.removedSources, key)
+	if cfg.Name != "" {
+		delete(p.removedSources, sourceIDKey(types.SourceTypeESPHome, cfg.Name))
+	}
+	p.sourceMu.Unlock()
+	return nil
+}
+
+// AddAdv2EthSource persists a manually added WCHBLE2ETH proxy.
+func (p *Publisher) AddAdv2EthSource(cfg types.Adv2EthSourceConfig) error {
+	if err := cfg.Normalize(); err != nil {
+		return err
+	}
+	p.dbMu.Lock()
+	defer p.dbMu.Unlock()
+	db, err := p.loadDeviceDatabase()
+	if err != nil {
+		return err
+	}
+	entry := dbSource{
+		Type: types.SourceTypeAdv2Eth, Host: cfg.Host, Port: cfg.Port, Name: cfg.Name,
+	}
+	key := sourceEndpointKey(entry.Type, entry.Host, entry.Port)
+	updated := false
+	for i := range db.Sources {
+		if sourceEndpointKey(db.Sources[i].Type, db.Sources[i].Host, db.Sources[i].Port) == key {
+			db.Sources[i] = entry
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		db.Sources = append(db.Sources, entry)
+	}
+	db.RemovedSources = removeSourceTombstone(db.RemovedSources, entry.Type, entry.Host, entry.Port)
+	db.Timestamp = time.Now().Unix()
+	db.Version = p.version
+	if err := p.saveDeviceDatabase(db); err != nil {
+		return err
+	}
+	p.sourceMu.Lock()
+	delete(p.removedSources, key)
+	p.sourceMu.Unlock()
+	return nil
+}
+
+// RemoveSource persists a proxy removal and suppresses matching manual
+// configuration entries on subsequent startups.
+func (p *Publisher) RemoveSource(status types.SourceStatus) error {
+	if status.Type != types.SourceTypeESPHome && status.Type != types.SourceTypeAdv2Eth || status.ID == "" {
+		return fmt.Errorf("source %q cannot be removed", status.ID)
+	}
+	host, port, err := net.SplitHostPort(status.Host)
+	if err != nil {
+		return fmt.Errorf("source %q has an invalid endpoint: %w", status.ID, err)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return fmt.Errorf("source %q has an invalid port", status.ID)
+	}
+	key := sourceEndpointKey(status.Type, host, portNumber)
+
+	p.dbMu.Lock()
+	defer p.dbMu.Unlock()
+	db, err := p.loadDeviceDatabase()
+	if err != nil {
+		return err
+	}
+	filtered := db.Sources[:0]
+	for _, entry := range db.Sources {
+		if sourceEndpointKey(entry.Type, entry.Host, entry.Port) != key {
+			filtered = append(filtered, entry)
+		}
+	}
+	db.Sources = filtered
+	db.RemovedSources = removeSourceTombstone(db.RemovedSources, status.Type, host, portNumber)
+	db.RemovedSources = append(db.RemovedSources, dbRemovedSource{
+		Type: status.Type, ID: status.ID, Host: host, Port: portNumber,
+	})
+	db.Timestamp = time.Now().Unix()
+	db.Version = p.version
+	if err := p.saveDeviceDatabase(db); err != nil {
+		return err
+	}
+
+	p.sourceMu.Lock()
+	if p.removedSources == nil {
+		p.removedSources = make(map[string]bool)
+	}
+	p.removedSources[key] = true
+	p.removedSources[sourceIDKey(status.Type, status.ID)] = true
+	p.sourceMu.Unlock()
+
+	if status.Type == types.SourceTypeESPHome {
+		p.config.Sources = removeESPHomeEndpoint(p.config.Sources, host, portNumber)
+	}
+	if status.Type == types.SourceTypeAdv2Eth {
+		p.config.Adv2Eth = removeAdv2EthEndpoint(p.config.Adv2Eth, host, portNumber)
+	}
+	return nil
+}
+
+// IsSourceRemoved reports whether mDNS should keep a manually removed proxy
+// out of the active source list.
+func (p *Publisher) IsSourceRemoved(sourceType, host string, port int, id string) bool {
+	p.sourceMu.RLock()
+	defer p.sourceMu.RUnlock()
+	return p.removedSources[sourceEndpointKey(sourceType, host, port)] ||
+		id != "" && p.removedSources[sourceIDKey(sourceType, id)]
+}
+
+func dbSourceFromESPHome(cfg types.ESPHomeSourceConfig) dbSource {
+	return dbSource{
+		Type: types.SourceTypeESPHome, Host: cfg.Host, Port: cfg.Port, Name: cfg.Name,
+		Keepalive: cfg.Keepalive, PassiveScan: cfg.PassiveScan, Key: cfg.Key,
+	}
+}
+
+func sourceEndpointKey(sourceType, host string, port int) string {
+	return strings.ToLower(net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(port))) + ":" + sourceType
+}
+
+func sourceIDKey(sourceType, id string) string {
+	return sourceType + ":" + esphome.SourceID(id)
+}
+
+func removeSourceTombstone(entries []dbRemovedSource, sourceType, host string, port int) []dbRemovedSource {
+	filtered := entries[:0]
+	for _, entry := range entries {
+		if sourceEndpointKey(entry.Type, entry.Host, entry.Port) != sourceEndpointKey(sourceType, host, port) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+func removeESPHomeEndpoint(entries []types.ESPHomeSourceConfig, host string, port int) []types.ESPHomeSourceConfig {
+	filtered := entries[:0]
+	for _, entry := range entries {
+		if sourceEndpointKey(types.SourceTypeESPHome, entry.Host, entry.Port) != sourceEndpointKey(types.SourceTypeESPHome, host, port) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+func removeAdv2EthEndpoint(entries []types.Adv2EthSourceConfig, host string, port int) []types.Adv2EthSourceConfig {
+	filtered := entries[:0]
+	for _, entry := range entries {
+		if sourceEndpointKey(types.SourceTypeAdv2Eth, entry.Host, entry.Port) != sourceEndpointKey(types.SourceTypeAdv2Eth, host, port) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
 }
 
 func (p *Publisher) RefreshKnownDevicesFromDatabase() error {
@@ -544,7 +846,19 @@ func (p *Publisher) saveDeviceDatabase(db *deviceDatabase) error {
 		return err
 	}
 
-	return os.WriteFile(path, content, 0o644)
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		return err
+	}
+	for _, entry := range db.Sources {
+		if entry.Key == "" {
+			continue
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			return fmt.Errorf("restrict source database permissions: %w", err)
+		}
+		break
+	}
+	return nil
 }
 
 func (p *Publisher) hasUsefulDeviceData(device *types.Device) bool {
@@ -1092,7 +1406,7 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 	var status types.BleStatus
 	status.Devices = make([]types.BleStatusDevice, 0)
 	status.Names = false
-	status.PermitJoin = p.permitJoin
+	status.PermitJoin = p.IsPermitJoin()
 	status.Version = p.version
 	status.Timestamp = time.Now().Unix()
 	if p.sourceStatus != nil {

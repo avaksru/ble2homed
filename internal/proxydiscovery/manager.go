@@ -19,6 +19,7 @@ import (
 // (an *esphome.ESPHomeSource created with esphome.WithDiscovered).
 type Proxy interface {
 	source.Source
+	SourceConfig() types.ESPHomeSourceConfig
 	Online() bool
 	// GaveUp reports that the device is not usable (not a Bluetooth proxy,
 	// no key) and the source stopped connecting.
@@ -43,6 +44,8 @@ type Options struct {
 	Browser Browser
 	Factory Factory
 	Static  []Static
+	Enabled func() bool
+	Skip    func(Node) bool
 	// Add starts a new source and adds it to the source list; Remove
 	// takes it out and stops it. Both are called from Run's goroutine.
 	Add    func(Proxy)
@@ -69,6 +72,7 @@ type Manager struct {
 	mu      sync.Mutex
 	nodes   map[string]*tracked // by Node.Key
 	skipped map[string]string   // devices not used, with the reason logged once
+	removed map[string]bool
 }
 
 type tracked struct {
@@ -87,6 +91,7 @@ func New(opt Options) *Manager {
 		keys:    map[string]string{},
 		nodes:   map[string]*tracked{},
 		skipped: map[string]string{},
+		removed: map[string]bool{},
 	}
 	for name, key := range opt.Config.Keys {
 		k := strings.ToLower(strings.TrimSpace(name))
@@ -105,18 +110,27 @@ func (m *Manager) Run(ctx context.Context) {
 	if interval <= 0 {
 		interval = time.Duration(types.DiscoveryDefaultInterval) * time.Second
 	}
-	t := time.NewTicker(interval)
+	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	defer m.removeAll()
 	var lastErr string
+	var nextBrowse time.Time
+	wasEnabled := false
 	for {
-		if err := m.Step(ctx); err != nil && ctx.Err() == nil {
-			if err.Error() != lastErr {
-				m.opt.Logger.Warn().Err(err).Msg("mDNS discovery of ESPHome proxies failed")
+		enabled := m.opt.Enabled == nil || m.opt.Enabled()
+		if !enabled {
+			wasEnabled = false
+		} else if !wasEnabled || !time.Now().Before(nextBrowse) {
+			if err := m.Step(ctx); err != nil && ctx.Err() == nil {
+				if err.Error() != lastErr {
+					m.opt.Logger.Warn().Err(err).Msg("mDNS discovery of ESPHome proxies failed")
+				}
+				lastErr = err.Error()
+			} else {
+				lastErr = ""
 			}
-			lastErr = err.Error()
-		} else {
-			lastErr = ""
+			nextBrowse = time.Now().Add(interval)
+			wasEnabled = true
 		}
 		select {
 		case <-ctx.Done():
@@ -149,6 +163,10 @@ func (m *Manager) update(n Node, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := n.Key()
+	if m.removed[key] || m.opt.Skip != nil && m.opt.Skip(n) {
+		m.skip(key, n, "removed by user")
+		return
+	}
 	if !m.allowed(n.Name) {
 		m.skip(key, n, "excluded by discovery.include/exclude")
 		return
@@ -200,6 +218,49 @@ func (m *Manager) update(n Node, now time.Time) {
 	}
 	m.nodes[key] = &tracked{node: n, src: src, lastSeen: now}
 	m.opt.Add(src)
+}
+
+// RemoveSource removes one discovered source and prevents the same mDNS node
+// from being added again during this manager's lifetime.
+func (m *Manager) RemoveSource(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, t := range m.nodes {
+		if t.src.ID() != id {
+			continue
+		}
+		delete(m.nodes, key)
+		m.removed[key] = true
+		m.opt.Remove(t.src)
+		return true
+	}
+	return false
+}
+
+// AddStatic registers a manually added configured proxy so mDNS will not
+// create another source for the same device.
+func (m *Manager) AddStatic(s Static) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, current := range m.opt.Static {
+		if current.ID() == s.ID() {
+			return
+		}
+	}
+	m.opt.Static = append(m.opt.Static, s)
+}
+
+// RemoveStatic removes a source that was manually added while the manager ran.
+func (m *Manager) RemoveStatic(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	filtered := m.opt.Static[:0]
+	for _, current := range m.opt.Static {
+		if current.ID() != id {
+			filtered = append(filtered, current)
+		}
+	}
+	m.opt.Static = filtered
 }
 
 func (m *Manager) newSource(n Node) (Proxy, error) {

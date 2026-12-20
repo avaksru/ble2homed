@@ -42,10 +42,11 @@ test('feature flags', () => {
 
 test('source fields', () => {
     assert.equal(view.sourceType('local'), 'adapter');
-    assert.equal(view.sourceType('esphome'), 'ESPHome');
-    assert.equal(view.sourceType('adv2eth'), 'WCHBLE2ETH');
-    assert.equal(view.sourceKind({ type: 'esphome' }), 'ESPHome');
-    assert.equal(view.sourceKind({ type: 'esphome', discovered: true }), 'ESPHome <span class="shade" title="found over mDNS">auto</span>');
+    assert.equal(view.sourceType('esphome'), 'Bluetooth proxy');
+    assert.equal(view.sourceType('adv2eth'), 'Bluetooth proxy');
+    assert.equal(view.sourceKind({ type: 'esphome' }), 'Bluetooth proxy <span class="shade">ESPHome</span>');
+    assert.equal(view.sourceKind({ type: 'adv2eth' }), 'Bluetooth proxy <span class="shade">WCHBLE2ETH</span>');
+    assert.equal(view.sourceKind({ type: 'esphome', discovered: true }), 'Bluetooth proxy <span class="shade">ESPHome</span> <span class="shade" title="found over mDNS">auto</span>');
     assert.equal(view.sourceKind({ type: 'local' }), 'adapter');
     assert.equal(view.rate(12.345), '12.3');
     assert.equal(view.rate(0), '0.0');
@@ -69,11 +70,17 @@ test('map nodes and links', () => {
         b: { id: 'b', info: { name: 'Old' } },
         c: { id: 'c', info: { name: 'Off', active: false, links: { local: -50 } } },
     };
-    const sources = [{ id: 'local', type: 'local', online: true }, { id: 'hall', type: 'esphome', online: true }, { id: 'garage', type: 'esphome', online: false }];
+    const sources = [
+        { id: 'local', type: 'local', online: true },
+        { id: 'hall', type: 'esphome', online: true },
+        { id: 'garage', type: 'adv2eth', online: false },
+    ];
     const data = JSON.parse(JSON.stringify(view.mapData(devices, sources)));
     assert.deepEqual(data.nodes.map(n => [n.id, n.type]), [
         ['source:local', 0], ['source:hall', 1], ['source:garage', 1], ['device:a', 2], ['device:b', 2],
     ]);
+    assert.equal(data.nodes[1].subtype, 'ESPHome');
+    assert.equal(data.nodes[2].subtype, 'WCHBLE2ETH');
     assert.deepEqual(data.links, [
         { source: 'source:local', target: 'device:a', rssi: -60 },
         { source: 'source:hall', target: 'device:a', rssi: -88 },

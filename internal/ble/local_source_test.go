@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/avaksru/ble2homed/pkg/types"
+	"github.com/rs/zerolog"
 )
 
 // Без адаптера проверяется только очередь: push → канал, Stop закрывает
@@ -20,6 +21,7 @@ func TestLocalSourceQueue(t *testing.T) {
 		if adv.SourceID != LocalSourceID || adv.Addr != "AA:BB:CC:DD:EE:FF" || adv.RSSI != -42 {
 			t.Errorf("unexpected advertisement %+v", adv)
 		}
+
 	case <-time.After(time.Second):
 		t.Fatal("advertisement not delivered")
 	}
@@ -29,6 +31,28 @@ func TestLocalSourceQueue(t *testing.T) {
 	l.push(ctx, types.Advertisement{Addr: "late"})
 	if _, ok := <-l.Advertisements(); ok {
 		t.Error("channel still open after Stop")
+	}
+}
+
+func TestDisabledLocalSourceCanUpdateScanSettings(t *testing.T) {
+	enabled := false
+	cfg := types.BLEConfig{Enabled: &enabled}
+	local, err := NewLocalSource(&cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatalf("NewLocalSource: %v", err)
+	}
+	if err := local.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer local.Stop()
+
+	next := types.BLEConfig{Enabled: &enabled, ScanInterval: 12, RestartPause: 7}
+	if err := local.UpdateConfig(next); err != nil {
+		t.Fatalf("UpdateConfig: %v", err)
+	}
+	status := local.Status()
+	if status.BLEEnabled == nil || *status.BLEEnabled || status.ScanInterval != 12 || status.RestartPause != 7 {
+		t.Fatalf("local settings not reflected in status: %+v", status)
 	}
 }
 

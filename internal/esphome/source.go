@@ -343,6 +343,9 @@ func (s *ESPHomeSource) Online() bool {
 // Host is the configured address of the proxy, without the port.
 func (s *ESPHomeSource) Host() string { return s.cfg.Host }
 
+// SourceConfig returns the normalized connection settings of this source.
+func (s *ESPHomeSource) SourceConfig() types.ESPHomeSourceConfig { return s.cfg }
+
 // DeviceMAC is the network MAC address the device reported in its last
 // DeviceInfo, as sent ("AA:BB:..."); empty before the first connection.
 func (s *ESPHomeSource) DeviceMAC() string {

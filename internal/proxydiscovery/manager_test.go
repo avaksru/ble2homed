@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ type fakeBrowser struct {
 	mu      sync.Mutex
 	entries []Entry
 	err     error
+	calls   int
 }
 
 func (b *fakeBrowser) set(e ...Entry) {
@@ -31,7 +33,14 @@ func (b *fakeBrowser) set(e ...Entry) {
 func (b *fakeBrowser) Browse(context.Context) ([]Entry, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.calls++
 	return append([]Entry(nil), b.entries...), b.err
+}
+
+func (b *fakeBrowser) browseCalls() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
 }
 
 // fakeProxy records how it was created; the test sets its state.
@@ -44,6 +53,7 @@ type fakeProxy struct {
 }
 
 func (p *fakeProxy) ID() string                                 { return esphome.SourceID(p.cfg.Name) }
+func (p *fakeProxy) SourceConfig() types.ESPHomeSourceConfig    { return p.cfg }
 func (p *fakeProxy) Start(context.Context) error                { return nil }
 func (p *fakeProxy) Stop()                                      { p.stopped = true }
 func (p *fakeProxy) Advertisements() <-chan types.Advertisement { return nil }
@@ -128,6 +138,7 @@ func TestManagerAddsDiscoveredDevices(t *testing.T) {
 	if h.ids() != "xzg-210f,xzg-4f17" {
 		t.Fatalf("sources = %s", h.ids())
 	}
+
 	p := h.active["xzg-210f"]
 	want := types.ESPHomeSourceConfig{Host: "10.0.0.88", Port: 6053, Name: "xzg-210f", Keepalive: 30, PassiveScan: true}
 	if p.cfg != want || p.failure != nil {
@@ -138,6 +149,61 @@ func TestManagerAddsDiscoveredDevices(t *testing.T) {
 	if len(h.added) != 2 || len(h.removed) != 0 {
 		t.Errorf("added %v, removed %v", h.added, h.removed)
 	}
+}
+
+func TestManagerRemovedSourceDoesNotReturn(t *testing.T) {
+	h := newHarness(t, types.DiscoveryConfig{})
+	h.step(t, entry("proxy-a", "10.0.0.1", "mac=aabbcc000001"))
+	if !h.m.RemoveSource("proxy-a") {
+		t.Fatal("RemoveSource returned false")
+	}
+	h.step(t, entry("proxy-a", "10.0.0.1", "mac=aabbcc000001"))
+	h.step(t, entry("proxy-a", "10.0.0.2", "mac=aabbcc000001"))
+	if h.ids() != "" || len(h.added) != 1 {
+		t.Fatalf("removed source returned: active=%s, added=%v", h.ids(), h.added)
+	}
+}
+
+func TestManagerBrowsesOnlyWhenEnabled(t *testing.T) {
+	browser := &fakeBrowser{}
+	var enabled atomic.Bool
+	manager := New(Options{
+		Config:  types.DiscoveryConfig{MDNS: true, Interval: 10},
+		Browser: browser,
+		Enabled: enabled.Load,
+		Factory: func(c types.ESPHomeSourceConfig, failure error) (Proxy, error) {
+			return &fakeProxy{cfg: c, failure: failure}, nil
+		},
+		Add:    func(Proxy) {},
+		Remove: func(Proxy) {},
+		Logger: zerolog.Nop(),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		manager.Run(ctx)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	if calls := browser.browseCalls(); calls != 0 {
+		cancel()
+		<-done
+		t.Fatalf("mDNS Browse called %d times while Permit Join was disabled", calls)
+	}
+
+	enabled.Store(true)
+	deadline := time.After(1500 * time.Millisecond)
+	for browser.browseCalls() == 0 {
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatal("mDNS Browse was not called after Permit Join was enabled")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
 }
 
 // A device that stops answering keeps its source until it has been offline

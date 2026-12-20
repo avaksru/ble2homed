@@ -1,0 +1,30 @@
+<div class="sourceInfo">
+    <div class="title">
+        <span class="name"></span>
+        <div class="buttons">
+            <button class="remove"><i class="mdi-trash-can-outline"></i><span class="mobileHidden"> Remove</span></button>
+            <button class="back"><i class="mdi-arrow-left"></i><span class="mobileHidden"> List</span></button>
+        </div>
+    </div>
+    <table class="summary">
+        <tr><td>Source ID</td><td class="id"></td></tr>
+        <tr><td>Type</td><td class="type"></td></tr>
+        <tr><td>Host</td><td class="host"></td></tr>
+        <tr><td>Status</td><td class="online"></td></tr>
+        <tr><td>Device</td><td class="device"></td></tr>
+        <tr><td>Firmware</td><td class="version"></td></tr>
+        <tr><td>Features</td><td class="features"></td></tr>
+        <tr><td>Encryption</td><td class="encryption"></td></tr>
+        <tr><td>Advertisements/s</td><td class="rate"></td></tr>
+        <tr><td>Total advertisements</td><td class="total"></td></tr>
+        <tr><td>Last seen</td><td class="lastSeen"></td></tr>
+        <tr><td>Last error</td><td class="lastError"></td></tr>
+    </table>
+    <div class="localSettings" style="display: none">
+        <h3>Local BLE adapter</h3>
+        <label><input type="checkbox" name="enabled"> Enable BLE scanning</label>
+        <label>Scan interval (seconds) <input type="number" name="scan_interval" min="0"></label>
+        <label>Restart pause (seconds) <input type="number" name="restart_pause" min="0"></label>
+        <button class="save">Save</button>
+    </div>
+</div>
