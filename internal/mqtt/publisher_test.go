@@ -2,7 +2,9 @@ package mqtt
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -47,6 +49,82 @@ type testCommandMessage struct {
 func (m testCommandMessage) Topic() string   { return "homed/command/ble" }
 func (m testCommandMessage) Payload() []byte { return m.payload }
 
+func BenchmarkPublishBleStatus(b *testing.B) {
+	raw := &testCommandClient{published: make(map[string][]byte), retained: make(map[string]bool)}
+	client := &Client{client: raw, connected: true, config: &MQTTConfig{}, logger: zerolog.Nop()}
+	cfg := &types.Config{
+		DatabasePath: filepath.Join(b.TempDir(), "devices.json"),
+		MQTTPrefix:   "homed",
+		KnownDevices: make(map[string]types.KnownDevice),
+	}
+	publisher := NewPublisher(client, cfg, zerolog.Nop(), "test")
+	db := &deviceDatabase{}
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprintf("aa:bb:cc:dd:ee:%02x", i)
+		cfg.KnownDevices[id] = types.KnownDevice{Name: id}
+		cfg.KnownDevicesOrder = append(cfg.KnownDevicesOrder, id)
+		db.Devices = append(db.Devices, dbDevice{ID: id, Name: id, Exposes: []string{"temperature", "battery", "rssi"}})
+	}
+	if err := publisher.saveDeviceDatabase(db); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := publisher.publishBleStatus(false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestPublishBleStatusUsesCurrentDatabase(t *testing.T) {
+	raw := &testCommandClient{published: make(map[string][]byte), retained: make(map[string]bool)}
+	client := &Client{client: raw, connected: true, config: &MQTTConfig{}, logger: zerolog.Nop()}
+	cfg := &types.Config{
+		DatabasePath:      filepath.Join(t.TempDir(), "devices.json"),
+		MQTTPrefix:        "homed",
+		KnownDevices:      map[string]types.KnownDevice{"aa:bb": {Name: "first"}, "cc:dd": {Name: "second"}},
+		KnownDevicesOrder: []string{"cc:dd", "aa:bb"},
+	}
+	publisher := NewPublisher(client, cfg, zerolog.Nop(), "test")
+	db := &deviceDatabase{Devices: []dbDevice{
+		{ID: "AA-BB", Exposes: []string{"temperature"}},
+		{ID: "aa:bb", Exposes: []string{"duplicate"}},
+		{ID: "cc:dd", Exposes: []string{"battery"}},
+	}}
+	if err := publisher.saveDeviceDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want []string) {
+		t.Helper()
+		if _, err := publisher.publishBleStatus(true); err != nil {
+			t.Fatal(err)
+		}
+		var status types.BleStatus
+		if err := json.Unmarshal(raw.published["homed/status/ble"], &status); err != nil {
+			t.Fatal(err)
+		}
+		if len(status.Devices) != 2 || status.Devices[0].ID != "cc:dd" ||
+			!reflect.DeepEqual(status.Devices[0].Exposes, []string{"battery"}) ||
+			status.Devices[1].ID != "aa:bb" || !reflect.DeepEqual(status.Devices[1].Exposes, want) {
+			t.Fatalf("status devices = %+v", status.Devices)
+		}
+	}
+	check([]string{"temperature"})
+	db.Devices[0].Exposes = []string{"humidity"}
+	if err := publisher.saveDeviceDatabase(db); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{"humidity"})
+
+	if err := os.WriteFile(cfg.DatabasePath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publisher.publishBleStatus(true); err == nil {
+		t.Fatal("invalid database was silently accepted")
+	}
+}
+
 func TestManualDeviceExposesAreSavedAndPublished(t *testing.T) {
 	raw := &testCommandClient{published: make(map[string][]byte), retained: make(map[string]bool)}
 	client := &Client{client: raw, connected: true, config: &MQTTConfig{}, logger: zerolog.Nop()}
@@ -69,7 +147,7 @@ func TestManualDeviceExposesAreSavedAndPublished(t *testing.T) {
 		payload string
 		want    []string
 	}{
-		{"add", `{"action":"updateDevice","data":{"id":"FF:FF:12:AA:88:BA","name":"tag","exposes":["switch","rssi","last"]}}`, []string{"switch", "rssi", "last"}},
+		{"add", `{"action":"updateDevice","data":{"address":"FF:FF:12:AA:88:BA","name":"tag","exposes":["switch","rssi","last"]}}`, []string{"switch", "rssi", "last"}},
 		{"omitted", `{"action":"updateDevice","device":"tag","data":{"name":"tag"}}`, []string{"switch", "rssi", "last"}},
 		{"invalid", `{"action":"updateDevice","device":"tag","data":{"exposes":["rssi",1]}}`, []string{"switch", "rssi", "last"}},
 		{"edit", `{"action":"updateDevice","device":"tag","data":{"exposes":["rssi"]}}`, []string{"rssi"}},

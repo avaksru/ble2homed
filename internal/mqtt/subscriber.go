@@ -23,10 +23,11 @@ type Subscriber struct {
 }
 
 type bleCommand struct {
-	Action string                 `json:"action"`
-	Device string                 `json:"device,omitempty"`
-	ID     string                 `json:"id,omitempty"`
-	Data   map[string]interface{} `json:"data,omitempty"`
+	Action  string                 `json:"action"`
+	Device  string                 `json:"device,omitempty"`
+	ID      string                 `json:"address,omitempty"`
+	IDAlias string                 `json:"id,omitempty"`
+	Data    map[string]interface{} `json:"data,omitempty"`
 }
 
 func (c bleCommand) Identifier() string {
@@ -36,7 +37,13 @@ func (c bleCommand) Identifier() string {
 	if c.ID != "" {
 		return c.ID
 	}
+	if c.IDAlias != "" {
+		return c.IDAlias
+	}
 	if c.Data != nil {
+		if nestedID, ok := c.Data["address"].(string); ok && nestedID != "" {
+			return nestedID
+		}
 		if nestedID, ok := c.Data["id"].(string); ok && nestedID != "" {
 			return nestedID
 		}
