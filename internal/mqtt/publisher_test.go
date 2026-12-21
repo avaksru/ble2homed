@@ -5,9 +5,41 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/avaksru/ble2homed/internal/parser"
+	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/pkg/types"
 	"github.com/rs/zerolog"
 )
+
+func TestITAGDiscoveryWithDuplicatePayload(t *testing.T) {
+	publisher := &Publisher{
+		config: &types.Config{
+			DatabasePath: filepath.Join(t.TempDir(), "devices.json"),
+			KnownDevices: map[string]types.KnownDevice{},
+		},
+		logger: zerolog.Nop(), permitJoin: true,
+	}
+	merger := source.NewMerger(source.MergerConfig{})
+	adv := types.Advertisement{Addr: "aa:bb:cc:dd:ee:ff", Manufacturer: []byte{1, 2}, SourceID: "proxy"}
+	if !publisher.ShouldProcessAdvertisement(adv.Addr) || !merger.Accept(&adv) {
+		t.Fatal("unnamed advertisement was dropped")
+	}
+	adv.Name = "iTAG"
+	if !merger.Accept(&adv) {
+		t.Fatal("iTAG name was dropped as a duplicate payload")
+	}
+	device := types.NewDevice(adv.Addr)
+	device.Name = adv.Name
+	device.IsITAG = parser.IsITAGAdvertisement(adv, []string{"iTAG"})
+	added, err := publisher.updateDeviceDatabase(device)
+	if err != nil || !added {
+		t.Fatalf("iTAG was not added: added=%v error=%v", added, err)
+	}
+	db, err := publisher.loadDeviceDatabase()
+	if err != nil || len(db.Devices) != 1 || !db.Devices[0].ITAG {
+		t.Fatalf("iTAG database entry missing: db=%+v error=%v", db, err)
+	}
+}
 
 func TestUpdateDeviceDatabaseAddsBTHomeMetricsOnlyWhenPermitJoinEnabled(t *testing.T) {
 	newDevice := func() *types.Device {

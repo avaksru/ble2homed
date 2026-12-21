@@ -81,6 +81,7 @@ type mergeDevice struct {
 	next     int // slot for the next new payload
 	sources  map[string]*sourceRSSI
 	best     string
+	name     string
 	lastSeen time.Time
 }
 
@@ -131,10 +132,14 @@ func (m *Merger) Accept(adv *types.Advertisement) bool {
 	m.observe(d, adv.SourceID, adv.RSSI, now)
 	m.pickBest(d, now)
 
+	newName := adv.Name != "" && adv.Name != d.name
+	if adv.Name != "" {
+		d.name = adv.Name
+	}
 	h := payloadHash(adv)
 	for i := range d.payloads {
 		p := &d.payloads[i]
-		if p.hash == h && !p.at.IsZero() && now.Sub(p.at) < m.cfg.DedupWindow {
+		if !newName && p.hash == h && !p.at.IsZero() && now.Sub(p.at) < m.cfg.DedupWindow {
 			return false
 		}
 	}

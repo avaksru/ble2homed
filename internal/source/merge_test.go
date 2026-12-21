@@ -114,6 +114,25 @@ func TestMergerMatchesLocalAndProxyForms(t *testing.T) {
 	}
 }
 
+func TestMergerForwardsNewNameWithDuplicatePayload(t *testing.T) {
+	c := newClock()
+	m := testMerger(c)
+	unnamed := advert("proxy", -70, 1)
+	if !m.Accept(&unnamed) {
+		t.Fatal("first advertisement dropped")
+	}
+	named := advert("local", -60, 1)
+	named.Name = "iTAG"
+	if !m.Accept(&named) {
+		t.Fatal("advertisement with a newly discovered name was dropped")
+	}
+	duplicate := advert("local", -60, 1)
+	duplicate.Name = "iTAG"
+	if m.Accept(&duplicate) {
+		t.Fatal("repeated name and payload should still be deduplicated")
+	}
+}
+
 func TestMergerAttributesBestSource(t *testing.T) {
 	c := newClock()
 	m := testMerger(c)

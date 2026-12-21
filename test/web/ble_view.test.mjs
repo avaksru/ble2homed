@@ -7,7 +7,7 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../../homed-web/plugin/js/ble.js', import.meta.url), 'utf8');
 const context = vm.createContext({ DeviceService: class {}, registerPlugin() {} });
-vm.runInContext(source + '\nthis.BLEView = BLEView;', context);
+vm.runInContext(source + '\nthis.BLEView = BLEView; this.BLE = BLE;', context);
 const view = context.BLEView;
 
 test('rssi colour levels', () => {
@@ -64,10 +64,45 @@ test('device rssi comes from the rssi expose', () => {
     assert.equal(view.deviceRssi(undefined), null);
 });
 
-test('device power shows battery percentage or a power plug', () => {
+test('device power shows battery percentage or no value', () => {
     assert.equal(view.devicePower({ endpoints: { common: { properties: { battery: 27 } } } }), '27%');
     assert.equal(view.devicePower({ endpoints: { common: { properties: { battery_level: 0 } } } }), '0%');
-    assert.equal(view.devicePower({ endpoints: {} }), '<i class="mdi-power-plug"></i>');
+    assert.equal(view.devicePower({ endpoints: {} }), null);
+});
+
+test('device add and edit forms work without real-device binding fields', () => {
+    const html = fs.readFileSync(new URL('../../homed-web/plugin/html/ble/deviceEdit.html', import.meta.url), 'utf8');
+    assert.doesNotMatch(html, /name="(?:bindings|availabilityTopic|availabilityPattern)"/);
+
+    const selectors = ['.data', '.name', 'input[name="name"]', 'textarea[name="note"]',
+        'input[name="id"]', 'input[name="exposes"]', 'textarea[name="options"]',
+        'input[name="real"]', 'input[name="discovery"]', 'input[name="cloud"]',
+        'input[name="active"]', '.save', '.cancel', 'form'];
+    const elements = Object.fromEntries(selectors.map(selector => [selector, {
+        addEventListener(event, callback) { this[event] = callback; },
+        classList: {add() {}, remove() {}}
+    }]));
+    context.modal = {querySelector(selector) {
+        assert.ok(elements[selector], 'unexpected selector ' + selector);
+        return elements[selector];
+    }};
+    context.loadHTML = (file, service, element, callback) => callback.call(service);
+    context.showModal = () => {};
+    context.randomString = () => 'test';
+    context.formData = () => ({name: 'Sensor', id: 'sensor', exposes: 'battery, rssi', real: true});
+    const service = Object.create(context.BLE.prototype);
+    const commands = [];
+    service.serviceCommand = command => commands.push(command);
+    service.names = false;
+
+    service.showDeviceEdit({id: 'sensor', info: {id: 'sensor', name: 'Sensor', exposes: ['battery'], real: true}});
+    elements['.save'].click();
+    service.showDeviceEdit();
+    elements['.save'].click();
+    assert.equal(commands[0].device, 'sensor');
+    assert.equal(commands[1].device, null);
+    assert.deepEqual([...commands[0].data.exposes], ['battery', 'rssi']);
+    assert.equal(commands[0].data.real, true);
 });
 
 test('map nodes and links', () => {

@@ -20,7 +20,12 @@ import (
 // timeShard — один сегмент сегментированной карты времени
 type timeShard struct {
 	mu     sync.RWMutex
-	values map[string]time.Time
+	values map[string]lastAdvertisement
+}
+
+type lastAdvertisement struct {
+	at   time.Time
+	name string
 }
 
 // shardedTimeMap — сегментированная карта для минимальных конфликтов блокировок
@@ -31,7 +36,7 @@ type shardedTimeMap struct {
 func newShardedTimeMap() *shardedTimeMap {
 	m := &shardedTimeMap{}
 	for i := range m.shards {
-		m.shards[i].values = make(map[string]time.Time)
+		m.shards[i].values = make(map[string]lastAdvertisement)
 	}
 	return m
 }
@@ -44,19 +49,21 @@ func (m *shardedTimeMap) getShard(key string) *timeShard {
 	return &m.shards[hash%16]
 }
 
-func (m *shardedTimeMap) Get(key string) (time.Time, bool) {
-	shard := m.getShard(key)
-	shard.mu.RLock()
-	t, ok := shard.values[key]
-	shard.mu.RUnlock()
-	return t, ok
-}
-
-func (m *shardedTimeMap) Set(key string, t time.Time) {
+func (m *shardedTimeMap) Accept(key, name string, now time.Time) bool {
 	shard := m.getShard(key)
 	shard.mu.Lock()
-	shard.values[key] = t
-	shard.mu.Unlock()
+	defer shard.mu.Unlock()
+
+	last, exists := shard.values[key]
+	if exists && now.Sub(last.at) < time.Second && (name == "" || name == last.name) {
+		return false
+	}
+	last.at = now
+	if name != "" {
+		last.name = name
+	}
+	shard.values[key] = last
+	return true
 }
 
 func (m *shardedTimeMap) Cleanup(olderThan time.Time) int {
@@ -65,7 +72,7 @@ func (m *shardedTimeMap) Cleanup(olderThan time.Time) int {
 		shard := &m.shards[i]
 		shard.mu.Lock()
 		for k, v := range shard.values {
-			if v.Before(olderThan) {
+			if v.at.Before(olderThan) {
 				delete(shard.values, k)
 				removed++
 			}
@@ -319,13 +326,12 @@ func (s *Scanner) doScan(ctx context.Context) error {
 			return
 		}
 
-		// ✅ Дедубликация: игнорируем пакеты от одного устройства чаще чем раз в 1 секунду
+		// A newly discovered name must not be hidden by a preceding unnamed packet.
 		now := time.Now()
-		lastTime, exists := s.lastDeviceTime.Get(addr)
-		if exists && now.Sub(lastTime) < 1*time.Second {
+		name := scanResult.LocalName()
+		if !s.lastDeviceTime.Accept(addr, name, now) {
 			return
 		}
-		s.lastDeviceTime.Set(addr, now)
 
 		// Новый объект на каждый пакет: реклама уходит в очередь источника и
 		// обрабатывается асинхронно, поэтому срезы нельзя переиспользовать.
@@ -339,9 +345,7 @@ func (s *Scanner) doScan(ctx context.Context) error {
 		}
 
 		// Извлекаем имя устройства
-		if scanResult.LocalName() != "" {
-			adv.Name = scanResult.LocalName()
-		}
+		adv.Name = name
 
 		// Извлекаем manufacturer data
 		if manufacturerData := scanResult.ManufacturerData(); len(manufacturerData) > 0 {
