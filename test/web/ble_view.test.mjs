@@ -103,6 +103,11 @@ test('device add and edit forms work without real-device binding fields', () => 
     assert.equal(commands[1].device, null);
     assert.deepEqual([...commands[0].data.exposes], ['battery', 'rssi']);
     assert.equal(commands[0].data.real, true);
+
+    context.formData = () => ({name: 'Sensor', id: 'sensor', exposes: ' , ', real: true});
+    service.showDeviceEdit({id: 'sensor', info: {id: 'sensor', name: 'Sensor', exposes: ['battery'], real: true}});
+    elements['.save'].click();
+    assert.deepEqual([...commands[2].data.exposes], []);
 });
 
 test('map nodes and links', () => {

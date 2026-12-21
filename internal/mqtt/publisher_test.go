@@ -1,15 +1,100 @@
 package mqtt
 
 import (
+	"encoding/json"
 	"net"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/avaksru/ble2homed/internal/parser"
 	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/pkg/types"
+	mqttlib "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog"
 )
+
+type testPublishToken struct{ mqttlib.Token }
+
+func (testPublishToken) Wait() bool                     { return true }
+func (testPublishToken) WaitTimeout(time.Duration) bool { return true }
+func (testPublishToken) Error() error                   { return nil }
+
+type testCommandClient struct {
+	mqttlib.Client
+	handler   mqttlib.MessageHandler
+	published map[string][]byte
+	retained  map[string]bool
+}
+
+func (c *testCommandClient) IsConnected() bool { return true }
+func (c *testCommandClient) SubscribeMultiple(_ map[string]byte, handler mqttlib.MessageHandler) mqttlib.Token {
+	c.handler = handler
+	return testPublishToken{}
+}
+func (c *testCommandClient) Publish(topic string, _ byte, retained bool, payload interface{}) mqttlib.Token {
+	c.published[topic] = append([]byte(nil), payload.([]byte)...)
+	c.retained[topic] = retained
+	return testPublishToken{}
+}
+
+type testCommandMessage struct {
+	mqttlib.Message
+	payload []byte
+}
+
+func (m testCommandMessage) Topic() string   { return "homed/command/ble" }
+func (m testCommandMessage) Payload() []byte { return m.payload }
+
+func TestManualDeviceExposesAreSavedAndPublished(t *testing.T) {
+	raw := &testCommandClient{published: make(map[string][]byte), retained: make(map[string]bool)}
+	client := &Client{client: raw, connected: true, config: &MQTTConfig{}, logger: zerolog.Nop()}
+	cfg := &types.Config{
+		DatabasePath: filepath.Join(t.TempDir(), "devices.json"),
+		MQTTPrefix:   "homed",
+		Publish:      types.PublishConfig{BasePrefix: "homed"},
+	}
+	publisher := NewPublisher(client, cfg, zerolog.Nop(), "test")
+	subscriber := NewSubscriber(client, publisher, "homed", zerolog.Nop())
+	if err := subscriber.SubscribeCommands(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	const mac = "ff:ff:12:aa:88:ba"
+	const topic = "homed/expose/ble/" + mac
+	t.Cleanup(func() { lastExposeHash.Delete(mac) })
+	for _, step := range []struct {
+		name    string
+		payload string
+		want    []string
+	}{
+		{"add", `{"action":"updateDevice","data":{"id":"FF:FF:12:AA:88:BA","name":"tag","exposes":["switch","rssi","last"]}}`, []string{"switch", "rssi", "last"}},
+		{"omitted", `{"action":"updateDevice","device":"tag","data":{"name":"tag"}}`, []string{"switch", "rssi", "last"}},
+		{"invalid", `{"action":"updateDevice","device":"tag","data":{"exposes":["rssi",1]}}`, []string{"switch", "rssi", "last"}},
+		{"edit", `{"action":"updateDevice","device":"tag","data":{"exposes":["rssi"]}}`, []string{"rssi"}},
+		{"repeat", `{"action":"updateDevice","device":"tag","data":{"exposes":["rssi"]}}`, []string{"rssi"}},
+		{"clear", `{"action":"updateDevice","device":"tag","data":{"exposes":[]}}`, []string{}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			raw.handler(raw, testCommandMessage{payload: []byte(step.payload)})
+			db, err := publisher.loadDeviceDatabase()
+			if err != nil || len(db.Devices) != 1 {
+				t.Fatalf("database = %+v, error = %v", db, err)
+			}
+			if !reflect.DeepEqual(db.Devices[0].Exposes, step.want) {
+				t.Fatalf("stored exposes = %v, want %v", db.Devices[0].Exposes, step.want)
+			}
+			var expose types.HomedExpose
+			if err := json.Unmarshal(raw.published[topic], &expose); err != nil {
+				t.Fatalf("expose payload %q: %v", raw.published[topic], err)
+			}
+			if !raw.retained[topic] || !reflect.DeepEqual(expose.Common.Items, step.want) {
+				t.Fatalf("published exposes = %v, retained = %v; want %v retained", expose.Common.Items, raw.retained[topic], step.want)
+			}
+		})
+	}
+}
 
 func TestITAGDiscoveryWithDuplicatePayload(t *testing.T) {
 	publisher := &Publisher{

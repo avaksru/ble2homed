@@ -233,7 +233,13 @@ func (p *Publisher) removeDeviceFromDatabase(mac string) error {
 	return p.saveDeviceDatabase(db)
 }
 
-func (p *Publisher) UpdateDevice(identifier string, data map[string]interface{}) error {
+func (p *Publisher) UpdateDevice(identifier string, data map[string]interface{}) (string, error) {
+	if exposes, ok := data["exposes"]; ok {
+		if _, valid := parseStringSlice(exposes); !valid {
+			return "", fmt.Errorf("invalid exposes: expected an array of strings")
+		}
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -278,7 +284,10 @@ func (p *Publisher) UpdateDevice(identifier string, data map[string]interface{})
 		p.config.KnownDevicesOrder = append(p.config.KnownDevicesOrder, mac)
 	}
 
-	return p.saveKnownDeviceToDatabase(device, knownDevice, data)
+	if err := p.saveKnownDeviceToDatabase(device, knownDevice, data); err != nil {
+		return "", err
+	}
+	return mac, nil
 }
 
 func (p *Publisher) saveKnownDeviceToDatabase(device *types.Device, knownDevice types.KnownDevice, data map[string]interface{}) error {
@@ -303,19 +312,22 @@ func (p *Publisher) saveKnownDeviceToDatabase(device *types.Device, knownDevice 
 		name = normalizedID
 	}
 
-	exposes := device.GetHomedExpose().Common.Items
-	if parsed, ok := parseStringSlice(data["exposes"]); ok && len(parsed) > 0 {
-		exposes = parsed
+	exposes, hasExposes := data["exposes"]
+	var requestedExposes []string
+	if hasExposes {
+		var ok bool
+		requestedExposes, ok = parseStringSlice(exposes)
+		if !ok {
+			return fmt.Errorf("invalid exposes: expected an array of strings")
+		}
 	}
 
-	real := false
-	if r, ok := data["real"].(bool); ok {
-		real = r
-	}
+	real, hasReal := data["real"].(bool)
 
-	updated := false
+	found := false
 	for i, existing := range db.Devices {
 		if types.NormalizeMACForTopic(existing.ID) == normalizedID {
+			found = true
 			// Сохраняем флаг iTAG из базы в runtime устройство
 			if existing.ITAG {
 				device.IsITAG = true
@@ -324,59 +336,46 @@ func (p *Publisher) saveKnownDeviceToDatabase(device *types.Device, knownDevice 
 			// Обновляем только изменяемые поля
 			if db.Devices[i].Name != name {
 				db.Devices[i].Name = name
-				updated = true
 			}
 
 			if db.Devices[i].Active != device.IsOnline() {
 				db.Devices[i].Active = device.IsOnline()
-				updated = true
 			}
 
 			if db.Devices[i].Cloud != knownDevice.HOMEdCloud {
 				db.Devices[i].Cloud = knownDevice.HOMEdCloud
-				updated = true
 			}
 
 			if db.Devices[i].Discovery != knownDevice.HOMEdDiscovery {
 				db.Devices[i].Discovery = knownDevice.HOMEdDiscovery
-				updated = true
 			}
 
-			if db.Devices[i].Real != real {
+			if hasReal && db.Devices[i].Real != real {
 				db.Devices[i].Real = real
-				updated = true
 			}
 
-			// ✅ НИКОГДА НЕ УДАЛЯЕМ СУЩЕСТВУЮЩИЕ EXPOSES
-			// Добавляем только новые, которых еще нет в списке
-			existingExposes := make(map[string]bool)
-			for _, exp := range existing.Exposes {
-				existingExposes[exp] = true
-			}
-
-			for _, newExp := range exposes {
-				if !existingExposes[newExp] {
-					db.Devices[i].Exposes = append(db.Devices[i].Exposes, newExp)
-					updated = true
-				}
+			if hasExposes {
+				db.Devices[i].Exposes = requestedExposes
 			}
 
 			// Сохраняем флаг iTAG в базе
 			if db.Devices[i].ITAG != device.IsITAG {
 				db.Devices[i].ITAG = device.IsITAG
-				updated = true
 			}
 
 			break
 		}
 	}
 
-	if !updated {
+	if !found {
+		if !hasExposes {
+			requestedExposes = device.GetHomedExpose().Common.Items
+		}
 		db.Devices = append(db.Devices, dbDevice{
 			Active:    device.IsOnline(),
 			Cloud:     knownDevice.HOMEdCloud,
 			Discovery: knownDevice.HOMEdDiscovery,
-			Exposes:   exposes,
+			Exposes:   requestedExposes,
 			ID:        normalizedID,
 			Name:      name,
 			Real:      real,
@@ -397,9 +396,11 @@ func parseStringSlice(value interface{}) ([]string, bool) {
 	case []interface{}:
 		result := make([]string, 0, len(items))
 		for _, item := range items {
-			if s, ok := item.(string); ok {
-				result = append(result, s)
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
 			}
+			result = append(result, s)
 		}
 		return result, true
 	default:
@@ -1250,10 +1251,6 @@ func (p *Publisher) publishExpose(mac string, device *types.Device) error {
 	options := make(map[string]types.ExposeOption, len(dbEntry.Exposes))
 
 	for _, item := range dbEntry.Exposes {
-		// Для обычных устройств "last" не expose-ится; для iTAG публикуем и "last"
-		if item == "last" && !dbEntry.ITAG {
-			continue
-		}
 		items = append(items, item)
 
 		options[item] = getExposeOption(dbEntry.Options, item)
@@ -1311,20 +1308,11 @@ func (p *Publisher) PublishStartupExpose(mac string) error {
 	}
 
 	exposes := dbEntry.Exposes
-	if len(exposes) == 0 {
-		return nil // Нет exposes для публикации
-	}
-
 	// Строим expose из данных базы
 	items := make([]string, 0, len(exposes))
 	options := make(map[string]types.ExposeOption, len(exposes))
 
 	for _, item := range exposes {
-		// Для iTAG публикуем и last; для обычных устройств last остаётся только в fd
-		if item == "last" && !dbEntry.ITAG {
-			continue
-		}
-
 		items = append(items, item)
 
 		options[item] = getExposeOption(dbEntry.Options, item)

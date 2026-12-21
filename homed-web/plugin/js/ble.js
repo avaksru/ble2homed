@@ -856,10 +856,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
             {
                 let form = formData(modal.querySelector('form'));
 
-                if (form.exposes)
-                    form.exposes = form.exposes.split(',').map(item =>item.trim());
-                else
-                    delete form.exposes;
+                form.exposes = (form.exposes || '').split(',').map(item => item.trim()).filter(Boolean);
 
                 if (form.options)
                     try { form.options = JSON.parse(form.options); } catch { modal.querySelector('textarea[name="options"]').classList.add('error'); return; }

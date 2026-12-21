@@ -172,11 +172,15 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 				}
 				s.logger.Info().Str("device", deviceID).Msg("Received updateDevice command")
 
-				if err := s.publisher.UpdateDevice(deviceID, cmd.Data); err != nil {
+				mac, err := s.publisher.UpdateDevice(deviceID, cmd.Data)
+				if err != nil {
 					s.logger.Error().Err(err).Str("device", deviceID).Msg("Failed to update device")
 					return
 				}
 
+				if err := s.publisher.PublishStartupExpose(mac); err != nil {
+					s.logger.Error().Err(err).Str("device", deviceID).Msg("Failed to publish updated device exposes")
+				}
 				s.publisher.PublishEvent("ble", map[string]string{"device": deviceID, "event": "updated"})
 				s.publisher.PublishBleStatusNow()
 				return
