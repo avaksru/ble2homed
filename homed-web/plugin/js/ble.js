@@ -97,6 +97,20 @@ const BLEView =
         return null;
     },
 
+    devicePower(device)
+    {
+        for (let endpoint of Object.values(device?.endpoints ?? {}))
+        {
+            let properties = endpoint?.properties ?? {};
+            let battery = properties.battery ?? properties.battery_level ?? properties.batteryLevel;
+
+            if (typeof battery == 'number')
+                return BLEView.escape(String(battery) + '%');
+        }
+
+        return '<i class="mdi-power-plug"></i>';
+    },
+
     // Nodes and links of the map: the local adapter (type 0), the proxies
     // (type 1) and the active devices (type 2); a link means the source
     // hears the device, with the averaged RSSI it reports. Devices from
@@ -225,6 +239,13 @@ class BLE extends DeviceService
 
         document.querySelectorAll('.deviceList tr.sourceRow .lastSeen').forEach(cell =>
         {
+            if (cell.parentElement.dataset.sourceType == 'local')
+            {
+                if (cell.innerHTML != 'now')
+                    cell.innerHTML = 'now';
+                return;
+            }
+
             if (!cell.dataset.value)
                 return;
             let value = timeInterval(Date.now() / 1000 - cell.dataset.value);
@@ -516,6 +537,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
             {
                 let row = body.insertRow();
                 row.dataset.source = source.id;
+                row.dataset.sourceType = source.type;
                 row.classList.add(source.online ? 'online' : 'offline', 'sourceRow');
                 row.addEventListener('click', function()
                 {
@@ -525,23 +547,14 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 let name = row.insertCell();
                 name.innerHTML = BLEView.escape(source.name || source.id);
                 name.colSpan = 2;
-                let model = row.insertCell();
-                model.innerHTML = BLEView.sourceKind(source) ?? empty;
-                model.classList.add('mobileHidden');
                 let power = row.insertCell();
-                power.innerHTML = '<i class="' + (source.online ? 'mdi-check-circle success' : 'mdi-close-circle error') + '" title="' + (source.online ? 'online' : 'offline') + '"></i>';
-                power.classList.add('center', 'mobileHidden');
-                let discovery = row.insertCell();
-                discovery.innerHTML = source.discovered ? '<span class="shade" title="found over mDNS">auto</span>' : empty;
-                discovery.classList.add('center', 'mobileHidden');
-                let cloud = row.insertCell();
-                cloud.innerHTML = empty;
-                cloud.classList.add('center', 'mobileHidden');
+                power.innerHTML = '<i class="mdi-power-plug" title="' + (source.online ? 'online' : 'offline') + '"></i>';
+                power.classList.add('center');
                 let rssi = row.insertCell();
                 rssi.innerHTML = empty;
                 rssi.classList.add('rssi', 'center');
                 let seen = row.insertCell();
-                seen.innerHTML = source.lastSeen ? timeInterval(Date.now() / 1000 - source.lastSeen) : empty;
+                seen.innerHTML = source.type == 'local' ? 'now' : source.lastSeen ? timeInterval(Date.now() / 1000 - source.lastSeen) : empty;
                 seen.dataset.value = source.lastSeen ?? '';
                 seen.classList.add('lastSeen', 'right');
             });
@@ -560,32 +573,9 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 if (device.info.note)
                     row.title = device.info.note;
 
-                let model = row.insertCell();
-                model.innerHTML = BLEView.escape(device.info.model || device.info.modelId || device.info.manufacturer || '') || empty;
-                model.classList.add('mobileHidden');
-
                 let power = row.insertCell();
-                let battery;
-                Object.values(device.endpoints ?? {}).some(endpoint =>
-                {
-                    let properties = endpoint?.properties ?? {};
-                    let value = properties.battery ?? properties.battery_level ?? properties.batteryLevel;
-                    if (typeof value == 'number')
-                    {
-                        battery = value;
-                        return true;
-                    }
-                    return false;
-                });
-                power.innerHTML = battery == null ? empty : BLEView.escape(String(battery) + '%');
-                power.classList.add('center', 'mobileHidden');
-
-                let discovery = row.insertCell();
-                discovery.innerHTML = this.parseValue(device.info, 'discovery');
-                discovery.classList.add('center', 'mobileHidden');
-                let cloud = row.insertCell();
-                cloud.innerHTML = this.parseValue(device.info, 'cloud');
-                cloud.classList.add('center', 'mobileHidden');
+                power.innerHTML = BLEView.devicePower(device);
+                power.classList.add('center');
                 let rssi = row.insertCell();
                 rssi.innerHTML = BLEView.rssi(BLEView.deviceRssi(device)) ?? empty;
                 rssi.classList.add('rssi', 'center');
@@ -594,9 +584,9 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 seen.classList.add('lastSeen', 'right');
             });
 
-            table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { let once = cell.classList.contains('once'); sortTable(table, this.dataset.index, true, once); if (!once) localStorage.setItem('homedBLESort', this.dataset.index); }) );
-            sortTable(table, localStorage.getItem('homedBLESort') ?? 0);
-            addTableSearch(table, 'devices', 'device', 8, [0, 1]);
+            table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { let once = cell.classList.contains('once'); sortTable(table, this.dataset.index, true, once); if (!once) localStorage.setItem('homedBLESortV2', this.dataset.index); }) );
+            sortTable(table, localStorage.getItem('homedBLESortV2') ?? 0);
+            addTableSearch(table, 'devices', 'device', 5, [0]);
         });
     }
 
@@ -767,12 +757,10 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
         {
             modal.querySelector('.device').addEventListener('click', function()
             {
-                showModal(false);
                 this.showDeviceEdit();
             }.bind(this));
             modal.querySelector('.source').addEventListener('click', function()
             {
-                showModal(false);
                 this.showSourceEdit();
             }.bind(this));
             modal.querySelector('.cancel').addEventListener('click', function() { showModal(false); });

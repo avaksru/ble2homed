@@ -64,6 +64,12 @@ test('device rssi comes from the rssi expose', () => {
     assert.equal(view.deviceRssi(undefined), null);
 });
 
+test('device power shows battery percentage or a power plug', () => {
+    assert.equal(view.devicePower({ endpoints: { common: { properties: { battery: 27 } } } }), '27%');
+    assert.equal(view.devicePower({ endpoints: { common: { properties: { battery_level: 0 } } } }), '0%');
+    assert.equal(view.devicePower({ endpoints: {} }), '<i class="mdi-power-plug"></i>');
+});
+
 test('map nodes and links', () => {
     const devices = {
         a: { id: 'a', info: { name: 'Kitchen', links: { local: -60, hall: -88 } } },
