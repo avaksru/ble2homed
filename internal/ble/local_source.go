@@ -243,6 +243,9 @@ func (l *LocalSource) Status() types.SourceStatus {
 		LastError:    l.lastErr,
 		Since:        l.since.Load(),
 	}
+	if l.config.Name != "" {
+		st.Name = l.config.Name
+	}
 	if l.scanner != nil {
 		st.Online = l.scanner.IsRunning() && enabled
 		if err := l.scanner.LastError(); err != "" {

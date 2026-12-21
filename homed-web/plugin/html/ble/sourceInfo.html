@@ -2,6 +2,7 @@
     <div class="title">
         <span class="name"></span>
         <div class="buttons">
+            <button class="edit"><i class="mdi-pencil"></i><span class="mobileHidden"> Edit</span></button>
             <button class="remove"><i class="mdi-trash-can-outline"></i><span class="mobileHidden"> Remove</span></button>
             <button class="back"><i class="mdi-arrow-left"></i><span class="mobileHidden"> List</span></button>
         </div>
@@ -22,6 +23,7 @@
     </table>
     <div class="localSettings" style="display: none">
         <h3>Local BLE adapter</h3>
+        <label>Name <input type="text" name="name"></label>
         <label><input type="checkbox" name="enabled"> Enable BLE scanning</label>
         <label>Scan interval (seconds) <input type="number" name="scan_interval" min="0"></label>
         <label>Restart pause (seconds) <input type="number" name="restart_pause" min="0"></label>

@@ -223,6 +223,26 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 				s.publisher.PublishBleStatusNow()
 				return
 
+			case "updateSource":
+				if deviceID == "" {
+					s.logger.Warn().Msg("updateSource command missing source identifier")
+					return
+				}
+				sourceHandler, ok := handler.(interface {
+					UpdateSource(string, map[string]interface{}) error
+				})
+				if !ok {
+					s.logger.Error().Msg("Source updates are not supported by the command handler")
+					return
+				}
+				if err := sourceHandler.UpdateSource(deviceID, cmd.Data); err != nil {
+					s.logger.Error().Err(err).Str("source", deviceID).Msg("Failed to update Bluetooth proxy source")
+					return
+				}
+				s.publisher.PublishEvent("ble", map[string]string{"source": deviceID, "event": "updated"})
+				s.publisher.PublishBleStatusNow()
+				return
+
 			case "updateBLEConfig":
 				configHandler, ok := handler.(interface {
 					HandleBLEConfig(map[string]interface{}) error

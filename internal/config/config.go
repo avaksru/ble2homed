@@ -43,7 +43,7 @@ func DefaultConfig() *types.Config {
 		},
 		Log: types.LogConfig{
 			Level:      "info",
-			FilePath:   "",
+			FilePath:   types.DefaultLogFilePath,
 			MaxSize:    100,
 			MaxBackups: 3,
 			MaxAge:     28,

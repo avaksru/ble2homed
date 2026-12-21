@@ -210,13 +210,14 @@ go build -o homed-ble ./cmd/ble2homed
 | `mqtt_prefix` | префикс топиков HOMEd (по умолчанию `homed`) |
 | `mqtt` | авторизация: `username`, `password`, `client_id`, `qos` |
 | `ble.enabled` | локальный адаптер: `false` выключает; без ключа адаптер включён |
+| `ble.name` | пользовательское название локального BLE-адаптера |
 | `ble.scan_interval`, `ble.restart_pause` | интервалы сканирования в секундах |
 | `sources` | список ESPHome Bluetooth proxy |
 | `adv2eth` | список источников WCHBLE2ETH по TCP (порт по умолчанию `1000`) |
 | `discovery` | автообнаружение прокси по mDNS |
 | `database_path` | файл базы устройств, по умолчанию `/opt/homed-ble/database.json` |
 | `presence_timeout` | через сколько секунд устройство считается offline; `0` — не проверяется |
-| `log` | `level` (`debug`, `info`, `warn`, `error`), `file_path`, `max_size`, `max_backups`, `max_age`, `compress` |
+| `log` | `level` (`debug`, `info`, `warn`, `error`), `file_path` (по умолчанию `/var/log/homed-ble/ble2homed.log`), `max_size`, `max_backups`, `max_age`, `compress` |
 | `web` | собственный веб интерфейс: `enabled` (по умолчанию `false`), `port` (по умолчанию `8081`) |
 | `history` | `enabled`, `intervals` |
 | `homeassistant` | обнаружение в Home Assistant: `enabled`, `prefix`, `status` |

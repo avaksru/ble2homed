@@ -86,6 +86,7 @@ type MQTTConfig struct {
 // BLEConfig — настройки BLE сканера
 type BLEConfig struct {
 	Adapter      string   `yaml:"adapter" json:"adapter"`
+	Name         string   `yaml:"name" json:"name,omitempty"`
 	ScanTimeout  string   `yaml:"scan_timeout" json:"scan_timeout"`
 	ScanInterval int      `yaml:"scan_interval" json:"scan_interval"` // длительность одного сканирования (секунды)
 	RestartPause int      `yaml:"restart_pause" json:"restart_pause"` // пауза между циклами сканирования (секунды)
@@ -317,10 +318,12 @@ type HomeAssistantConfig struct {
 	Status  string `yaml:"status" json:"status"`
 }
 
+const DefaultLogFilePath = "/var/log/homed-ble/ble2homed.log"
+
 // LogConfig — настройки логирования
 type LogConfig struct {
 	Level      string `yaml:"level" json:"level"`             // debug, info, warn, error
-	FilePath   string `yaml:"file_path" json:"file_path"`     // путь к файлу логов (пусто = только консоль)
+	FilePath   string `yaml:"file_path" json:"file_path"`     // путь к файлу логов (пусто = DefaultLogFilePath)
 	MaxSize    int    `yaml:"max_size" json:"max_size"`       // максимальный размер файла в МБ
 	MaxBackups int    `yaml:"max_backups" json:"max_backups"` // количество бэкапов
 	MaxAge     int    `yaml:"max_age" json:"max_age"`         // максимальный возраст файла в днях
@@ -458,12 +461,16 @@ type SourceStatus struct {
 	Type   string `json:"type"`           // SourceTypeLocal, SourceTypeESPHome or SourceTypeAdv2Eth
 	Online bool   `json:"online"`         // connected (proxy) or scanning (adapter)
 	Host   string `json:"host,omitempty"` // proxy address
-	// Name, Version, Model and FeatureFlags come from the proxy's DeviceInfo.
-	Name         string `json:"name,omitempty"`
-	Version      string `json:"version,omitempty"`
-	Model        string `json:"model,omitempty"`
-	FeatureFlags uint32 `json:"featureFlags,omitempty"`
-	Encrypted    bool   `json:"encrypted,omitempty"` // Noise transport
+	// Name is the display name; for proxies it comes from DeviceInfo.
+	Name          string `json:"name,omitempty"`
+	ConfigName    string `json:"configName,omitempty"`
+	Version       string `json:"version,omitempty"`
+	Model         string `json:"model,omitempty"`
+	FeatureFlags  uint32 `json:"featureFlags,omitempty"`
+	Encrypted     bool   `json:"encrypted,omitempty"` // Noise transport
+	KeyConfigured bool   `json:"keyConfigured,omitempty"`
+	Keepalive     int    `json:"keepalive,omitempty"`
+	PassiveScan   bool   `json:"passiveScan,omitempty"`
 	// Rate is the number of advertisements per second received from the
 	// source over the last measurement interval, before deduplication.
 	Rate      float64 `json:"rate"`

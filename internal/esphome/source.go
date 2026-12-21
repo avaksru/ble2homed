@@ -369,17 +369,21 @@ func (s *ESPHomeSource) Status() types.SourceStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st := types.SourceStatus{
-		ID:           s.lockedName(),
-		Type:         types.SourceTypeESPHome,
-		Online:       s.online,
-		Host:         s.addr(),
-		Name:         s.info.Name,
-		Version:      s.info.ESPHomeVersion,
-		Model:        s.info.Model,
-		FeatureFlags: s.info.BluetoothProxyFeatureFlags,
-		Encrypted:    len(s.key) > 0,
-		LastError:    s.lastErr,
-		Discovered:   s.discovered,
+		ID:            s.lockedName(),
+		Type:          types.SourceTypeESPHome,
+		Online:        s.online,
+		Host:          s.addr(),
+		Name:          s.info.Name,
+		ConfigName:    s.cfg.Name,
+		Version:       s.info.ESPHomeVersion,
+		Model:         s.info.Model,
+		FeatureFlags:  s.info.BluetoothProxyFeatureFlags,
+		Encrypted:     len(s.key) > 0,
+		KeyConfigured: s.cfg.Key != "",
+		Keepalive:     s.cfg.Keepalive,
+		PassiveScan:   s.cfg.PassiveScan,
+		LastError:     s.lastErr,
+		Discovered:    s.discovered,
 	}
 	if st.Version == "" {
 		st.Version = s.hello.ServerInfo

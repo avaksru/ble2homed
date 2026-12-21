@@ -149,18 +149,22 @@ func (s *Source) Status() types.SourceStatus {
 		name = s.cfg.Host
 	}
 	st := types.SourceStatus{
-		ID:        s.id,
-		Type:      types.SourceTypeAdv2Eth,
-		Online:    s.online,
-		Host:      net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)),
-		Name:      name,
-		LastError: s.lastErr,
+		ID:         s.id,
+		Type:       types.SourceTypeAdv2Eth,
+		Online:     s.online,
+		Host:       net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)),
+		Name:       name,
+		ConfigName: s.cfg.Name,
+		LastError:  s.lastErr,
 	}
 	if !s.since.IsZero() {
 		st.Since = s.since.Unix()
 	}
 	return st
 }
+
+// SourceConfig returns the normalized connection settings of this source.
+func (s *Source) SourceConfig() types.Adv2EthSourceConfig { return s.cfg }
 
 func (s *Source) addr() string {
 	return net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port))

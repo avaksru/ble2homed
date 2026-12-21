@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,8 +33,9 @@ import (
 )
 
 var (
-	version   = "2.0.0"
-	buildTime = "unknown"
+	version       = "2.0.0"
+	buildTime     = "unknown"
+	logFileWriter *lumberjack.Logger
 )
 
 func main() {
@@ -55,7 +57,15 @@ func main() {
 	}
 
 	// Настройка логирования
-	setupLogger(cfg.Log)
+	if err := setupLogger(cfg.Log); err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to configure logging: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() {
+		if err := closeLogFile(); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to close log file: %v\n", err)
+		}
+	}()
 
 	log.Info().
 		Str("version", version).
@@ -78,7 +88,23 @@ func main() {
 }
 
 // setupLogger — настройка zerolog
-func setupLogger(logConfig types.LogConfig) {
+func setupLogger(logConfig types.LogConfig) error {
+	if err := closeLogFile(); err != nil {
+		return fmt.Errorf("close previous log file: %w", err)
+	}
+
+	filePath := logFilePath(logConfig)
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		return fmt.Errorf("create log directory: %w", err)
+	}
+	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("open log file %q: %w", filePath, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close log file %q: %w", filePath, err)
+	}
+
 	zerolog.TimeFieldFormat = time.RFC3339
 
 	switch logConfig.Level {
@@ -99,21 +125,35 @@ func setupLogger(logConfig types.LogConfig) {
 	// Красивый вывод в консоль
 	writers = append(writers, zerolog.ConsoleWriter{Out: os.Stderr})
 
-	// Вывод в файл, если указан путь
-	if logConfig.FilePath != "" {
-		fileWriter := &lumberjack.Logger{
-			Filename:   logConfig.FilePath,
-			MaxSize:    logConfig.MaxSize,    // MB
-			MaxBackups: logConfig.MaxBackups, // количество бэкапов
-			MaxAge:     logConfig.MaxAge,     // дней
-			Compress:   logConfig.Compress,   // сжимать
-		}
-		writers = append(writers, fileWriter)
+	logFileWriter = &lumberjack.Logger{
+		Filename:   filePath,
+		MaxSize:    logConfig.MaxSize,    // MB
+		MaxBackups: logConfig.MaxBackups, // количество бэкапов
+		MaxAge:     logConfig.MaxAge,     // дней
+		Compress:   logConfig.Compress,   // сжимать
 	}
+	writers = append(writers, logFileWriter)
 
 	// Множественный вывод
 	multi := zerolog.MultiLevelWriter(writers...)
 	log.Logger = log.Output(multi)
+	return nil
+}
+
+func closeLogFile() error {
+	if logFileWriter == nil {
+		return nil
+	}
+	err := logFileWriter.Close()
+	logFileWriter = nil
+	return err
+}
+
+func logFilePath(logConfig types.LogConfig) string {
+	if logConfig.FilePath == "" {
+		return types.DefaultLogFilePath
+	}
+	return filepath.FromSlash(logConfig.FilePath)
 }
 
 // run — основная логика приложения
@@ -482,6 +522,40 @@ func run(ctx context.Context, cfg *types.Config) error {
 		sourceStateChanged()
 		return nil
 	}
+	commandHandler.updateSource = func(id string, esphomeConfig types.ESPHomeSourceConfig, adv2ethConfig types.Adv2EthSourceConfig) error {
+		sourcesMu.RLock()
+		current := sourcesByID[id]
+		sourcesMu.RUnlock()
+		if current == nil {
+			return fmt.Errorf("source not found: %s", id)
+		}
+
+		var previousESP types.ESPHomeSourceConfig
+		var previousAdv types.Adv2EthSourceConfig
+		switch proxy := current.(type) {
+		case *esphome.ESPHomeSource:
+			previousESP = proxy.SourceConfig()
+			if esphomeConfig.Host != "" && esphomeConfig.Key == "" {
+				esphomeConfig.Key = previousESP.Key
+			}
+		case *adv2eth.Source:
+			previousAdv = proxy.SourceConfig()
+		default:
+			return fmt.Errorf("source %q cannot be edited", id)
+		}
+
+		if err := commandHandler.removeSource(id); err != nil {
+			return fmt.Errorf("remove existing source: %w", err)
+		}
+		if err := commandHandler.addSource(esphomeConfig, adv2ethConfig); err != nil {
+			if restoreErr := commandHandler.addSource(previousESP, previousAdv); restoreErr != nil {
+				return errors.Join(fmt.Errorf("update source: %w", err),
+					fmt.Errorf("restore previous source: %w", restoreErr))
+			}
+			return fmt.Errorf("update source: %w", err)
+		}
+		return nil
+	}
 
 	// 7. Запускаем веб-сервер
 	webServer := web.NewServer(&cfg.Web, publisher, log.Logger)
@@ -667,13 +741,11 @@ type BLECommandHandler struct {
 	configMu     *sync.RWMutex
 	local        *ble.LocalSource
 	addSource    func(types.ESPHomeSourceConfig, types.Adv2EthSourceConfig) error
+	updateSource func(string, types.ESPHomeSourceConfig, types.Adv2EthSourceConfig) error
 	removeSource func(string) error
 }
 
-func (h *BLECommandHandler) AddSource(data map[string]interface{}) error {
-	if h.addSource == nil {
-		return errors.New("source management is unavailable")
-	}
+func parseSourceConfig(data map[string]interface{}) (types.ESPHomeSourceConfig, types.Adv2EthSourceConfig, error) {
 	var request struct {
 		Type        string `json:"type"`
 		Host        string `json:"host"`
@@ -685,10 +757,10 @@ func (h *BLECommandHandler) AddSource(data map[string]interface{}) error {
 	}
 	payload, err := json.Marshal(data)
 	if err != nil {
-		return fmt.Errorf("encode source configuration: %w", err)
+		return types.ESPHomeSourceConfig{}, types.Adv2EthSourceConfig{}, fmt.Errorf("encode source configuration: %w", err)
 	}
 	if err := json.Unmarshal(payload, &request); err != nil {
-		return fmt.Errorf("invalid source configuration: %w", err)
+		return types.ESPHomeSourceConfig{}, types.Adv2EthSourceConfig{}, fmt.Errorf("invalid source configuration: %w", err)
 	}
 
 	switch request.Type {
@@ -698,25 +770,51 @@ func (h *BLECommandHandler) AddSource(data map[string]interface{}) error {
 			Keepalive: request.Keepalive, PassiveScan: request.PassiveScan, Key: request.Key,
 		}
 		if err := cfg.Normalize(); err != nil {
-			return err
+			return types.ESPHomeSourceConfig{}, types.Adv2EthSourceConfig{}, err
 		}
-		return h.addSource(cfg, types.Adv2EthSourceConfig{})
+		return cfg, types.Adv2EthSourceConfig{}, nil
 	case types.SourceTypeAdv2Eth:
 		cfg := types.Adv2EthSourceConfig{Host: request.Host, Port: request.Port, Name: request.Name}
 		if err := cfg.Normalize(); err != nil {
-			return err
+			return types.ESPHomeSourceConfig{}, types.Adv2EthSourceConfig{}, err
 		}
-		return h.addSource(types.ESPHomeSourceConfig{}, cfg)
+		return types.ESPHomeSourceConfig{}, cfg, nil
 	default:
-		return fmt.Errorf("unsupported Bluetooth proxy type %q", request.Type)
+		return types.ESPHomeSourceConfig{}, types.Adv2EthSourceConfig{}, fmt.Errorf("unsupported Bluetooth proxy type %q", request.Type)
 	}
+}
+
+func (h *BLECommandHandler) AddSource(data map[string]interface{}) error {
+	if h.addSource == nil {
+		return errors.New("source management is unavailable")
+	}
+	esphomeConfig, adv2ethConfig, err := parseSourceConfig(data)
+	if err != nil {
+		return err
+	}
+	return h.addSource(esphomeConfig, adv2ethConfig)
+}
+
+func (h *BLECommandHandler) UpdateSource(id string, data map[string]interface{}) error {
+	if h.updateSource == nil {
+		return errors.New("source management is unavailable")
+	}
+	if id == "" {
+		return errors.New("source identifier is required")
+	}
+	esphomeConfig, adv2ethConfig, err := parseSourceConfig(data)
+	if err != nil {
+		return err
+	}
+	return h.updateSource(id, esphomeConfig, adv2ethConfig)
 }
 
 func (h *BLECommandHandler) HandleBLEConfig(data map[string]interface{}) error {
 	var update struct {
-		Enabled      *bool `json:"enabled"`
-		ScanInterval *int  `json:"scan_interval"`
-		RestartPause *int  `json:"restart_pause"`
+		Name         *string `json:"name"`
+		Enabled      *bool   `json:"enabled"`
+		ScanInterval *int    `json:"scan_interval"`
+		RestartPause *int    `json:"restart_pause"`
 	}
 	payload, err := json.Marshal(data)
 	if err != nil {
@@ -725,7 +823,7 @@ func (h *BLECommandHandler) HandleBLEConfig(data map[string]interface{}) error {
 	if err := json.Unmarshal(payload, &update); err != nil {
 		return fmt.Errorf("invalid BLE configuration update: %w", err)
 	}
-	if update.Enabled == nil && update.ScanInterval == nil && update.RestartPause == nil {
+	if update.Name == nil && update.Enabled == nil && update.ScanInterval == nil && update.RestartPause == nil {
 		return errors.New("BLE configuration update has no supported fields")
 	}
 	if h.local == nil || h.config == nil {
@@ -742,6 +840,9 @@ func (h *BLECommandHandler) HandleBLEConfig(data map[string]interface{}) error {
 		enabled := *update.Enabled
 		next.Enabled = &enabled
 	}
+	if update.Name != nil {
+		next.Name = strings.TrimSpace(*update.Name)
+	}
 	if update.ScanInterval != nil {
 		next.ScanInterval = *update.ScanInterval
 	}
@@ -756,19 +857,6 @@ func (h *BLECommandHandler) HandleBLEConfig(data map[string]interface{}) error {
 	}
 
 	h.config.BLE = next
-	path := h.config.ConfigFilePath
-	if path == "" {
-		path = "/etc/homed/homed-ble.conf"
-	}
-	if err := config.SaveConfig(h.config, path); err != nil {
-		h.config.BLE = previous
-		if rollbackErr := h.local.UpdateConfig(previous); rollbackErr != nil {
-			return errors.Join(fmt.Errorf("save BLE configuration: %w", err),
-				fmt.Errorf("restore previous BLE settings: %w", rollbackErr))
-		}
-		return fmt.Errorf("save BLE configuration: %w", err)
-	}
-	h.config.ConfigFilePath = path
 	h.publisher.PublishBleStatusNow()
 	return nil
 }

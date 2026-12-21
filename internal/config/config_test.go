@@ -23,6 +23,16 @@ func writeTemp(t *testing.T, content string) string {
 	return path
 }
 
+func TestDefaultConfigStoragePaths(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.DatabasePath != "/opt/homed-ble/database.json" {
+		t.Errorf("database path = %q", cfg.DatabasePath)
+	}
+	if cfg.Log.FilePath != types.DefaultLogFilePath {
+		t.Errorf("log file path = %q, want %q", cfg.Log.FilePath, types.DefaultLogFilePath)
+	}
+}
+
 func TestLoadConfigSources(t *testing.T) {
 	path := writeTemp(t, `{"ble": {"adapter": "hci1"},
 "sources": [

@@ -74,7 +74,10 @@ func TestSourceStatusUnreachableNotifiesOnce(t *testing.T) {
 	host, port, _ := net.SplitHostPort(ln.Addr().String())
 	_ = ln.Close() // nothing listens: every attempt is refused
 
-	cfg := types.ESPHomeSourceConfig{Host: host, Port: atoi(port), Name: "garage", Key: "px7tsbK3C7bpXHr2OevEV2ZMg/FrNBw2+O2pNPbedtA="}
+	cfg := types.ESPHomeSourceConfig{
+		Host: host, Port: atoi(port), Name: "garage", Keepalive: 30,
+		PassiveScan: true, Key: "px7tsbK3C7bpXHr2OevEV2ZMg/FrNBw2+O2pNPbedtA=",
+	}
 	src, err := New(&cfg, zerolog.Nop())
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +93,8 @@ func TestSourceStatusUnreachableNotifiesOnce(t *testing.T) {
 	if len(l) != 1 {
 		t.Fatalf("%d notifications for repeated identical failures, want 1", len(l))
 	}
-	if st := l[0]; st.Online || st.ID != "garage" || !st.Encrypted || st.Since == 0 ||
+	if st := l[0]; st.Online || st.ID != "garage" || st.ConfigName != "garage" ||
+		!st.KeyConfigured || st.Keepalive != 30 || !st.PassiveScan || !st.Encrypted || st.Since == 0 ||
 		!strings.Contains(st.LastError, "connect") {
 		t.Errorf("status: %+v", st)
 	}

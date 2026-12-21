@@ -46,12 +46,13 @@ func TestDisabledLocalSourceCanUpdateScanSettings(t *testing.T) {
 	}
 	defer local.Stop()
 
-	next := types.BLEConfig{Enabled: &enabled, ScanInterval: 12, RestartPause: 7}
+	next := types.BLEConfig{Enabled: &enabled, Name: "Hallway adapter", ScanInterval: 12, RestartPause: 7}
 	if err := local.UpdateConfig(next); err != nil {
 		t.Fatalf("UpdateConfig: %v", err)
 	}
 	status := local.Status()
-	if status.BLEEnabled == nil || *status.BLEEnabled || status.ScanInterval != 12 || status.RestartPause != 7 {
+	if status.Name != "Hallway adapter" || status.BLEEnabled == nil || *status.BLEEnabled ||
+		status.ScanInterval != 12 || status.RestartPause != 7 {
 		t.Fatalf("local settings not reflected in status: %+v", status)
 	}
 }

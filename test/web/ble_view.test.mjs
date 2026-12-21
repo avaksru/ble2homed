@@ -53,6 +53,11 @@ test('source fields', () => {
     assert.equal(view.device({ name: 'uzg-01', version: '2025.1.0' }), 'uzg-01 2025.1.0');
 });
 
+test('online local sources use an online indicator instead of relative seen time', () => {
+    assert.equal(view.sourceOnline(true), '<i class="mdi-check-circle success" title="online"></i>');
+    assert.equal(view.sourceOnline(false), null);
+});
+
 test('strings from MQTT are escaped', () => {
     assert.equal(view.source('<b>x</b>'), '&lt;b&gt;x&lt;/b&gt;');
     assert.equal(view.escape('a "b" & \'c\''), 'a &quot;b&quot; &amp; &#39;c&#39;');

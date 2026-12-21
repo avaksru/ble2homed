@@ -591,6 +591,12 @@ func (p *Publisher) AddESPHomeSource(cfg types.ESPHomeSourceConfig) error {
 	if !updated {
 		db.Sources = append(db.Sources, dbSourceFromESPHome(cfg))
 	}
+	var removedIDs []string
+	for _, entry := range db.RemovedSources {
+		if sourceEndpointKey(entry.Type, entry.Host, entry.Port) == key && entry.ID != "" {
+			removedIDs = append(removedIDs, entry.ID)
+		}
+	}
 	db.RemovedSources = removeSourceTombstone(db.RemovedSources, types.SourceTypeESPHome, cfg.Host, cfg.Port)
 	if cfg.Name != "" {
 		tombstones := db.RemovedSources[:0]
@@ -608,6 +614,9 @@ func (p *Publisher) AddESPHomeSource(cfg types.ESPHomeSourceConfig) error {
 	}
 	p.sourceMu.Lock()
 	delete(p.removedSources, key)
+	for _, id := range removedIDs {
+		delete(p.removedSources, sourceIDKey(types.SourceTypeESPHome, id))
+	}
 	if cfg.Name != "" {
 		delete(p.removedSources, sourceIDKey(types.SourceTypeESPHome, cfg.Name))
 	}
@@ -641,6 +650,12 @@ func (p *Publisher) AddAdv2EthSource(cfg types.Adv2EthSourceConfig) error {
 	if !updated {
 		db.Sources = append(db.Sources, entry)
 	}
+	var removedIDs []string
+	for _, removed := range db.RemovedSources {
+		if sourceEndpointKey(removed.Type, removed.Host, removed.Port) == key && removed.ID != "" {
+			removedIDs = append(removedIDs, removed.ID)
+		}
+	}
 	db.RemovedSources = removeSourceTombstone(db.RemovedSources, entry.Type, entry.Host, entry.Port)
 	db.Timestamp = time.Now().Unix()
 	db.Version = p.version
@@ -649,6 +664,9 @@ func (p *Publisher) AddAdv2EthSource(cfg types.Adv2EthSourceConfig) error {
 	}
 	p.sourceMu.Lock()
 	delete(p.removedSources, key)
+	for _, id := range removedIDs {
+		delete(p.removedSources, sourceIDKey(types.SourceTypeAdv2Eth, id))
+	}
 	p.sourceMu.Unlock()
 	return nil
 }

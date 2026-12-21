@@ -273,7 +273,6 @@ func TestDiscoveredSourcesPersistAndCanBeRemoved(t *testing.T) {
 	if !restarted.IsSourceRemoved(status.Type, discovered.Host, 6053, status.ID) {
 		t.Fatal("removed source is not suppressed")
 	}
-
 	afterRemoval := &Publisher{
 		config: &types.Config{
 			DatabasePath: databasePath,
@@ -288,6 +287,14 @@ func TestDiscoveredSourcesPersistAndCanBeRemoved(t *testing.T) {
 	}
 	if len(afterRemoval.config.Sources) != 0 {
 		t.Fatalf("removed proxy restored from config/database: %+v", afterRemoval.config.Sources)
+	}
+	if err := restarted.AddESPHomeSource(types.ESPHomeSourceConfig{
+		Host: discovered.Host, Port: 6053, Name: "proxy-renamed",
+	}); err != nil {
+		t.Fatalf("re-add updated ESPHome source: %v", err)
+	}
+	if restarted.IsSourceRemoved(status.Type, discovered.Host, 6053, status.ID) {
+		t.Fatal("updated ESPHome source remains suppressed by its previous ID")
 	}
 }
 
@@ -314,5 +321,13 @@ func TestRemoveAdv2EthSourceSuppressesConfiguredEndpoint(t *testing.T) {
 	}
 	if len(restarted.config.Adv2Eth) != 0 {
 		t.Fatalf("removed WCHBLE2ETH source restored: %+v", restarted.config.Adv2Eth)
+	}
+	if err := publisher.AddAdv2EthSource(types.Adv2EthSourceConfig{
+		Host: cfg.Host, Port: cfg.Port, Name: "garage-renamed",
+	}); err != nil {
+		t.Fatalf("re-add updated WCHBLE2ETH source: %v", err)
+	}
+	if publisher.IsSourceRemoved(status.Type, cfg.Host, cfg.Port, status.ID) {
+		t.Fatal("updated WCHBLE2ETH source remains suppressed by its previous ID")
 	}
 }

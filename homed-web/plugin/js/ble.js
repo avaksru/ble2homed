@@ -38,6 +38,11 @@ const BLEView =
         return id ? BLEView.escape(id) : null;
     },
 
+    sourceOnline(online)
+    {
+        return online ? '<i class="mdi-check-circle success" title="online"></i>' : null;
+    },
+
     sourceType(type)
     {
         switch (type)
@@ -239,11 +244,18 @@ class BLE extends DeviceService
 
         document.querySelectorAll('.deviceList tr.sourceRow .lastSeen').forEach(cell =>
         {
-            if (cell.parentElement.dataset.sourceType == 'local')
+            let source = this.sources.find(item => item.id == cell.parentElement.dataset.source);
+            if (source)
             {
-                if (cell.innerHTML != 'now')
-                    cell.innerHTML = 'now';
-                return;
+                cell.parentElement.classList.toggle('online', source.online);
+                cell.parentElement.classList.toggle('offline', !source.online);
+                if (source.type == 'local')
+                {
+                    let value = BLEView.sourceOnline(source.online) ?? empty;
+                    if (cell.innerHTML != value)
+                        cell.innerHTML = value;
+                    return;
+                }
             }
 
             if (!cell.dataset.value)
@@ -555,7 +567,9 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 rssi.innerHTML = empty;
                 rssi.classList.add('rssi', 'center');
                 let seen = row.insertCell();
-                seen.innerHTML = source.type == 'local' ? 'now' : source.lastSeen ? timeInterval(Date.now() / 1000 - source.lastSeen) : empty;
+                seen.innerHTML = source.type == 'local'
+                    ? (BLEView.sourceOnline(source.online) ?? empty)
+                    : source.lastSeen ? timeInterval(Date.now() / 1000 - source.lastSeen) : empty;
                 seen.dataset.value = source.lastSeen ?? '';
                 seen.classList.add('lastSeen', 'right');
             });
@@ -668,18 +682,21 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
 
             if (source.type == 'local')
             {
+                this.content.querySelector('.edit').style.display = 'none';
                 this.content.querySelector('.remove').style.display = 'none';
                 this.content.querySelector('.localSettings').style.display = null;
                 this.content.querySelector('.save').addEventListener('click', function()
                 {
                     let scanInterval = Number(this.content.querySelector('[name="scan_interval"]').value);
                     let restartPause = Number(this.content.querySelector('[name="restart_pause"]').value);
+                    let name = this.content.querySelector('[name="name"]').value.trim();
                     if (!Number.isInteger(scanInterval) || scanInterval < 0 ||
                         !Number.isInteger(restartPause) || restartPause < 0)
                         return;
                     this.serviceCommand({
                         action: 'updateBLEConfig',
                         data: {
+                            name: name,
                             enabled: this.content.querySelector('[name="enabled"]').checked,
                             scan_interval: scanInterval,
                             restart_pause: restartPause
@@ -688,10 +705,16 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 }.bind(this));
             }
             else
+            {
+                this.content.querySelector('.edit').addEventListener('click', function()
+                {
+                    this.showSourceEdit(source);
+                }.bind(this));
                 this.content.querySelector('.remove').addEventListener('click', function()
                 {
                     this.showSourceRemove(source);
                 }.bind(this));
+            }
 
             this.updateSourceInfo(source);
         });
@@ -727,8 +750,11 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
         if (source.type == 'local')
         {
             let enabled = card.querySelector('[name="enabled"]');
+            let name = card.querySelector('[name="name"]');
             let scanInterval = card.querySelector('[name="scan_interval"]');
             let restartPause = card.querySelector('[name="restart_pause"]');
+            if (document.activeElement != name)
+                name.value = source.name ?? '';
             if (document.activeElement != enabled)
                 enabled.checked = source.bleEnabled === true;
             if (document.activeElement != scanInterval)
@@ -769,21 +795,40 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
         });
     }
 
-    showSourceEdit()
+    showSourceEdit(source)
     {
         loadHTML('sourceEdit.html', this, modal.querySelector('.data'), function()
         {
             let type = modal.querySelector('[name="type"]');
             let port = modal.querySelector('[name="port"]');
             let settings = modal.querySelector('.esphomeSettings');
-            let updateType = function()
+            let updateType = function(resetPort)
             {
                 let isESPHome = type.value == 'esphome';
                 settings.style.display = isESPHome ? null : 'none';
-                port.value = isESPHome ? 6053 : 1000;
+                if (!source || resetPort)
+                    port.value = isESPHome ? 6053 : 1000;
             };
-            type.addEventListener('change', updateType);
-            updateType();
+            type.addEventListener('change', function() { updateType(true); });
+            if (source)
+            {
+                type.value = source.type;
+                let endpoint = source.host || '';
+                let separator = endpoint.lastIndexOf(':');
+                modal.querySelector('[name="host"]').value = separator < 0
+                    ? endpoint
+                    : endpoint.slice(0, separator).replace(/^\[|\]$/g, '');
+                port.value = separator < 0 ? '' : endpoint.slice(separator + 1);
+                modal.querySelector('[name="name"]').value = source.configName ?? '';
+                modal.querySelector('[name="keepalive"]').value = source.keepalive || 20;
+                modal.querySelector('[name="passive_scan"]').checked = source.passiveScan === true;
+                modal.querySelector('[name="key"]').placeholder = source.keyConfigured
+                    ? 'Leave blank to keep the current key'
+                    : '';
+                modal.querySelector('.titleText').textContent = 'Edit Bluetooth proxy';
+                modal.querySelector('.saveText').textContent = 'Save proxy';
+            }
+            updateType(false);
 
             modal.querySelector('.save').addEventListener('click', function(event)
             {
@@ -818,7 +863,9 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                     error.style.display = null;
                     return;
                 }
-                this.serviceCommand({action: 'addSource', data: data});
+                this.serviceCommand(source
+                    ? {action: 'updateSource', device: source.id, data: data}
+                    : {action: 'addSource', data: data});
                 showModal(false);
             }.bind(this));
             modal.querySelector('.cancel').addEventListener('click', function() { showModal(false); });
