@@ -84,6 +84,78 @@ test('status devices use their address as the device id', () => {
     assert.equal(service.devices['aa:bb:cc:dd:ee:ff'].info.id, 'aa:bb:cc:dd:ee:ff');
 });
 
+test('device list displays address-based and legacy id-based status devices', () => {
+    context.Device = class {
+        constructor(service, id) {
+            this.service = service;
+            this.id = id;
+            this.endpoints = {};
+        }
+    };
+    const subscriptions = [];
+    let rows = [];
+    context.empty = '-';
+    context.localStorage = {getItem() { return null; }};
+    context.sortTable = () => {};
+    context.addTableSearch = () => {};
+    context.loadHTML = (file, service, content, callback) => {
+        rows = [];
+        const body = {insertRow() {
+            const row = {
+                dataset: {},
+                classList: {add() {}},
+                cells: [],
+                addEventListener() {},
+                insertCell() {
+                    const cell = {classList: {add() {}}, dataset: {}};
+                    this.cells.push(cell);
+                    return cell;
+                }
+            };
+            rows.push(row);
+            return row;
+        }};
+        const table = {querySelector() { return body; }, querySelectorAll() { return []; }};
+        content.querySelector = () => table;
+        callback.call(service);
+    };
+
+    const service = Object.create(context.BLE.prototype);
+    service.devices = {};
+    service.sources = [];
+    service.service = 'ble';
+    service.page = null;
+    service.content = {};
+    service.controller = {
+        service: 'ble',
+        socket: {subscribe(topic) { subscriptions.push(topic); }},
+        showPage() { service.showDeviceList(); }
+    };
+    service.updatePage = () => {};
+    const status = {
+        devices: [
+            {address: 'a4:c1:38:27:d1:8d', name: 'ATC_27D18D'},
+            {id: 'legacy-id', name: 'Legacy'}
+        ],
+        sources: [{id: 'local', type: 'local', name: 'hci0', online: true}],
+        permitJoin: true
+    };
+
+    service.parseMessage(['status'], status);
+    assert.deepEqual(rows.map(row => row.cells[0].innerHTML), ['hci0', 'ATC_27D18D', 'Legacy']);
+    assert.deepEqual(rows.slice(1).map(row => row.dataset.device), [
+        'ble/a4:c1:38:27:d1:8d', 'ble/legacy-id'
+    ]);
+    assert.ok(subscriptions.includes('device/ble/a4:c1:38:27:d1:8d'));
+    assert.ok(subscriptions.includes('expose/ble/a4:c1:38:27:d1:8d'));
+
+    service.parseMessage(['status'], {
+        ...status,
+        devices: [{address: 'a4:c1:38:27:d1:8d', name: 'ATC_27D18D'}]
+    });
+    assert.deepEqual(rows.map(row => row.cells[0].innerHTML), ['hci0', 'ATC_27D18D']);
+});
+
 test('online local sources use an online indicator instead of relative seen time', () => {
     assert.equal(view.sourceOnline(true), '<i class="mdi-check-circle success" title="online"></i>');
     assert.equal(view.sourceOnline(false), null);
