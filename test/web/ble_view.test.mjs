@@ -53,6 +53,37 @@ test('source fields', () => {
     assert.equal(view.device({ name: 'uzg-01', version: '2025.1.0' }), 'uzg-01 2025.1.0');
 });
 
+test('status devices use their address as the device id', () => {
+    context.Device = class {
+        constructor(service, id) {
+            this.service = service;
+            this.id = id;
+        }
+    };
+
+    const service = Object.create(context.BLE.prototype);
+    service.devices = {};
+    service.sources = [];
+    service.service = 'ble';
+    service.page = null;
+    service.controller = {
+        service: 'ble',
+        socket: {subscribe() {}},
+        showPage() {}
+    };
+    service.updatePage = () => {};
+    service.parseMessage(['status'], {
+        devices: [{address: 'aa:bb:cc:dd:ee:ff', name: 'Sensor'}],
+        names: false,
+        permitJoin: true,
+        sources: [],
+        version: 'test'
+    });
+
+    assert.ok(service.devices['aa:bb:cc:dd:ee:ff']);
+    assert.equal(service.devices['aa:bb:cc:dd:ee:ff'].info.id, 'aa:bb:cc:dd:ee:ff');
+});
+
 test('online local sources use an online indicator instead of relative seen time', () => {
     assert.equal(view.sourceOnline(true), '<i class="mdi-check-circle success" title="online"></i>');
     assert.equal(view.sourceOnline(false), null);

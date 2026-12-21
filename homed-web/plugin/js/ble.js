@@ -353,6 +353,7 @@ updatePage()
 
             message.devices.forEach(device =>
             {
+                device.id = device.id ?? device.address;
                 if (!device.name)
                     device.name = device.id;
 
