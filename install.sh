@@ -201,7 +201,10 @@ install_apk() {
 	arch=$(cat /etc/apk/arch)
 	fetch "$2/SHA256SUMS" "$TMP/SHA256SUMS" || die "download failed: $2/SHA256SUMS"
 	asset=$(awk -v a="_$arch.apk" '{ f = $2; sub(/^\*/, "", f) } f ~ /^homed-bt_/ && substr(f, length(f) - length(a) + 1) == a { print f; exit }' "$TMP/SHA256SUMS")
-	[ -n "$asset" ] || die "release $1 has no .apk package for $arch"
+	if [ -z "$asset" ]; then
+		warn "release $1 has no .apk package for $arch; falling back to the standalone archive"
+		return 1
+	fi
 	info "Installing $APP $1 ($asset) from $REPO"
 	fetch "$2/$asset" "$TMP/$asset" || die "download failed: $2/$asset"
 	verify_sha256 "$TMP/$asset" "$asset"
@@ -298,8 +301,9 @@ do_install() {
 	TMP=$(mktemp -d)
 	tag=$(resolve_version)
 	if use_apk; then
-		install_apk "$tag" "https://github.com/$REPO/releases/download/$tag"
-		return
+		if install_apk "$tag" "https://github.com/$REPO/releases/download/$tag"; then
+			return
+		fi
 	fi
 	arch=$(detect_arch)
 	asset="homed-bt-linux-$arch.tar.gz"
