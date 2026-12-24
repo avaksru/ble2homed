@@ -103,7 +103,7 @@ func TestPublishBleStatusUsesCurrentDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		var status types.BleStatus
-		if err := json.Unmarshal(raw.published["homed/status/ble"], &status); err != nil {
+		if err := json.Unmarshal(raw.published["homed/status/bt"], &status); err != nil {
 			t.Fatal(err)
 		}
 		if len(status.Devices) != 2 || status.Devices[0].ID != "cc:dd" ||
