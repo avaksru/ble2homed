@@ -1,9 +1,11 @@
 # build outputs
 /cmd/ble2homed/ble2homed
 /cmd/ble2homed/homed-ble
+/cmd/ble2homed/homed-bt
 *.exe
 /ble2homed
 /ble2homed-*
 /homed-ble
+/homed-bt
 *.tar.gz
 dist

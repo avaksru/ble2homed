@@ -216,7 +216,7 @@ func TestSetupLoggerCreatesConfiguredFile(t *testing.T) {
 	oldLogger := log.Logger
 	oldLevel := zerolog.GlobalLevel()
 	oldTimeFormat := zerolog.TimeFieldFormat
-	path := filepath.Join(t.TempDir(), "logs", "ble2homed.log")
+	path := filepath.Join(t.TempDir(), "logs", "homed-bt.log")
 	t.Cleanup(func() {
 		if err := closeLogFile(); err != nil {
 			t.Errorf("close log file: %v", err)
@@ -250,7 +250,7 @@ func TestSetupLoggerUsesDefaultPathAndReportsFileErrors(t *testing.T) {
 }
 
 func TestHandleBLEConfigDoesNotRewriteStartupConfigFile(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "homed-ble.conf")
+	configPath := filepath.Join(t.TempDir(), "homed-bt.conf")
 	original := []byte("{\"startup_config\":\"keep unchanged\"}\n")
 	if err := os.WriteFile(configPath, original, 0o644); err != nil {
 		t.Fatal(err)

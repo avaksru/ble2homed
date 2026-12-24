@@ -76,7 +76,7 @@ func (c *Client) Connect() error {
 
 	// Настройка Last Will and Testament (LWT)
 	if c.config.Prefix != "" {
-		willTopic := fmt.Sprintf("%s/service/ble", c.config.Prefix)
+		willTopic := fmt.Sprintf("%s/service/bt", c.config.Prefix)
 		willPayload := `{"status":"offline"}`
 		opts.SetWill(willTopic, willPayload, c.config.QoS, true)
 		c.logger.Info().Str("topic", willTopic).Msg("LWT configured")
@@ -143,7 +143,7 @@ func (c *Client) Disconnect() {
 	if c.client != nil && c.client.IsConnected() {
 		// При нормальном отключении брокер не отправляет LWT, поэтому публикуем статус offline явно
 		if c.config.Prefix != "" {
-			topic := fmt.Sprintf("%s/service/ble", c.config.Prefix)
+			topic := fmt.Sprintf("%s/service/bt", c.config.Prefix)
 			payload := []byte(`{"status":"offline"}`)
 			if err := c.PublishJSON(topic, payload, true); err != nil {
 				c.logger.Error().Err(err).Msg("Failed to publish offline status on disconnect")
@@ -291,12 +291,12 @@ func (c *Client) GetClientID() string {
 	return c.config.ClientID
 }
 
-// PublishOnlineStatus — публикация статуса "online" в топик service/ble
+// PublishOnlineStatus — публикация статуса "online" в топик service/bt
 func (c *Client) PublishOnlineStatus() error {
 	if c.config.Prefix == "" {
 		return nil
 	}
-	topic := fmt.Sprintf("%s/service/ble", c.config.Prefix)
+	topic := fmt.Sprintf("%s/service/bt", c.config.Prefix)
 	payload := []byte(`{"status":"online"}`)
 	return c.PublishJSON(topic, payload, true)
 }

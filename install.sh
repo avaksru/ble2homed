@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install, update or remove homed-ble (ble2homed) on Linux (systemd) and OpenWrt (procd).
+# Install, update or remove homed-bt on Linux (systemd) and OpenWrt (procd).
 #
 #   install.sh [install|uninstall] [options]
 #
@@ -7,23 +7,23 @@
 #   --repo OWNER/NAME   GitHub repository with the releases   (REPO, default avaksru/ble2homed)
 #   --version VERSION   latest, nightly or a release tag       (VERSION, default latest)
 #   --no-start          install but do not start the service
-#   --purge             uninstall: also remove /etc/homed/homed-ble.conf
-#   --force             install even if homed-ble is installed as an .ipk/.deb package
+#   --purge             uninstall: also remove /etc/homed/homed-bt.conf
+#   --force             install even if homed-bt is installed as an .ipk/.deb package
 #
 # Examples:
 #   curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --version nightly
 #   sh install.sh uninstall
 #
-# The binary goes to /usr/bin/homed-ble, the configuration to
-# /etc/homed/homed-ble.conf (an existing one is never overwritten) and the
+# The binary goes to /usr/bin/homed-bt, the configuration to
+# /etc/homed/homed-bt.conf (an existing one is never overwritten) and the
 # homed-web plugin to /usr/share/homed-web/plugin when homed-web is installed.
 # On OpenWrt 25.12+ (apk instead of opkg) the release's .apk package is
 # installed with apk instead (uninstall: apk del).
 # Downloads are checked against the release's SHA256SUMS.
 set -eu
 
-APP=homed-ble
+APP=homed-bt
 REPO=${REPO:-avaksru/ble2homed}
 VERSION=${VERSION:-latest}
 BIN=/usr/bin/$APP
@@ -155,6 +155,18 @@ service_stop() {
 	esac
 }
 
+service_stop_legacy() {
+	case "$INIT_SYSTEM" in
+	systemd) systemctl disable --now homed-ble.service 2>/dev/null || true ;;
+	procd)
+		if [ -x /etc/init.d/homed-ble ]; then
+			/etc/init.d/homed-ble stop 2>/dev/null || true
+			/etc/init.d/homed-ble disable 2>/dev/null || true
+		fi
+		;;
+	esac
+}
+
 package_installed() {
 	if command -v opkg >/dev/null 2>&1 && opkg status "$APP" 2>/dev/null | grep -q '^Status:.* installed'; then
 		echo opkg
@@ -188,11 +200,16 @@ verify_sha256() {
 install_apk() {
 	arch=$(cat /etc/apk/arch)
 	fetch "$2/SHA256SUMS" "$TMP/SHA256SUMS" || die "download failed: $2/SHA256SUMS"
-	asset=$(awk -v a="_$arch.apk" '{ f = $2; sub(/^\*/, "", f) } f ~ /^homed-ble_/ && substr(f, length(f) - length(a) + 1) == a { print f; exit }' "$TMP/SHA256SUMS")
+	asset=$(awk -v a="_$arch.apk" '{ f = $2; sub(/^\*/, "", f) } f ~ /^homed-bt_/ && substr(f, length(f) - length(a) + 1) == a { print f; exit }' "$TMP/SHA256SUMS")
 	[ -n "$asset" ] || die "release $1 has no .apk package for $arch"
 	info "Installing $APP $1 ($asset) from $REPO"
 	fetch "$2/$asset" "$TMP/$asset" || die "download failed: $2/$asset"
 	verify_sha256 "$TMP/$asset" "$asset"
+	if [ ! -f "$CONF" ] && [ -f "$CONF_DIR/homed-ble.conf" ]; then
+		mkdir -p "$CONF_DIR"
+		cp -p "$CONF_DIR/homed-ble.conf" "$CONF"
+	fi
+	service_stop_legacy
 	# Release packages are not signed with an OpenWrt key.
 	apk add --allow-untrusted "$TMP/$asset"
 	[ "$START" = 1 ] || "$INIT" stop 2>/dev/null || true
@@ -205,7 +222,7 @@ install_apk() {
 write_systemd_unit() {
 	cat >"$UNIT" <<EOF
 [Unit]
-Description=HOMEd BLE service (ble2homed)
+Description=HOMEd BT service (homed-bt)
 Documentation=https://github.com/$REPO
 After=network-online.target bluetooth.target
 Wants=network-online.target
@@ -227,7 +244,7 @@ EOF
 write_procd_init() {
 	cat >"$INIT" <<'EOF'
 #!/bin/sh /etc/rc.common
-# HOMEd BLE service (ble2homed), procd init script.
+# HOMEd BT service (homed-bt), procd init script.
 # START=88 like the other HOMEd services (after mosquitto, S80); the service
 # also reconnects to the broker on its own.
 
@@ -235,9 +252,9 @@ START=88
 STOP=10
 
 USE_PROCD=1
-NAME=homed-ble
-PROG=/usr/bin/homed-ble
-CONFIG=/etc/homed/homed-ble.conf
+NAME=homed-bt
+PROG=/usr/bin/homed-bt
+CONFIG=/etc/homed/homed-bt.conf
 
 start_service() {
 	procd_open_instance
@@ -249,7 +266,7 @@ start_service() {
 	procd_close_instance
 }
 
-# homed-ble reads its config only at start, so reload is a restart.
+# homed-bt reads its config only at start, so reload is a restart.
 reload_service() {
 	stop
 	start
@@ -259,11 +276,16 @@ EOF
 }
 
 remove_plugin() {
-	rm -f "$WEB_DIR/plugin/js/ble.js"
-	rm -rf "$WEB_DIR/plugin/html/ble"
+	rm -f "$WEB_DIR/plugin/js/bt.js" "$WEB_DIR/plugin/js/ble.js"
+	rm -rf "$WEB_DIR/plugin/html/bt" "$WEB_DIR/plugin/html/ble"
 	for d in "$WEB_DIR/plugin/html" "$WEB_DIR/plugin/js" "$WEB_DIR/plugin"; do
 		rmdir "$d" 2>/dev/null || true
 	done
+}
+
+remove_legacy_plugin() {
+	rm -f "$WEB_DIR/plugin/js/ble.js"
+	rm -rf "$WEB_DIR/plugin/html/ble"
 }
 
 do_install() {
@@ -279,7 +301,7 @@ do_install() {
 		return
 	fi
 	arch=$(detect_arch)
-	asset="ble2homed-linux-$arch.tar.gz"
+	asset="homed-bt-linux-$arch.tar.gz"
 	base="https://github.com/$REPO/releases/download/$tag"
 	info "Installing $APP $tag ($arch) from $REPO"
 
@@ -294,7 +316,7 @@ do_install() {
 	tar -xzf "$TMP/$asset" -C "$TMP/x"
 	[ -f "$TMP/x/$APP" ] || die "$asset does not contain $APP"
 
-	# The release archive contains homed-ble.conf. Older or externally built
+	# The release archive contains homed-bt.conf. Older or externally built
 	# archives may omit it; fall back to the standalone file published with the
 	# release assets so first-time installs still receive a usable default.
 	if [ ! -f "$TMP/x/$APP.conf" ]; then
@@ -302,6 +324,7 @@ do_install() {
 			die "$asset does not contain $APP.conf and release $tag has no standalone $APP.conf"
 	fi
 
+	service_stop_legacy
 	service_stop
 	cp "$TMP/x/$APP" "$BIN.new"
 	chmod 755 "$BIN.new"
@@ -312,13 +335,19 @@ do_install() {
 	if [ -f "$CONF" ]; then
 		info "Configuration: $CONF (kept)"
 	else
-		cp "$TMP/x/$APP.conf" "$CONF"
-		chmod 600 "$CONF"
-		info "Configuration: $CONF (new, edit the MQTT settings)"
+		if [ -f "$CONF_DIR/homed-ble.conf" ]; then
+			cp -p "$CONF_DIR/homed-ble.conf" "$CONF"
+			info "Configuration: migrated $CONF_DIR/homed-ble.conf to $CONF"
+		else
+			cp "$TMP/x/$APP.conf" "$CONF"
+			chmod 600 "$CONF"
+			info "Configuration: $CONF (new, edit the MQTT settings)"
+		fi
 	fi
 
 	if [ -d "$WEB_DIR" ] && [ -d "$TMP/x/homed-web/plugin" ]; then
 		mkdir -p "$WEB_DIR/plugin"
+		remove_legacy_plugin
 		cp -R "$TMP/x/homed-web/plugin/." "$WEB_DIR/plugin/"
 		info "homed-web plugin: $WEB_DIR/plugin (needs homed-web with plugin support, see README)"
 	else

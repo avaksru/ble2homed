@@ -45,7 +45,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("ble2homed version %s (built: %s)\n", version, buildTime)
+		fmt.Printf("homed-bt version %s (built: %s)\n", version, buildTime)
 		os.Exit(0)
 	}
 
@@ -70,7 +70,7 @@ func main() {
 	log.Info().
 		Str("version", version).
 		Str("base_prefix", cfg.Publish.BasePrefix).
-		Msg("Starting ble2homed")
+		Msg("Starting homed-bt")
 
 	// Контекст для graceful shutdown по сигналам ОС
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -333,7 +333,7 @@ func run(ctx context.Context, cfg *types.Config) error {
 		handleAdv(adv)
 	}
 
-	// A proxy that connects or disconnects updates status/ble at once.
+	// A proxy that connects or disconnects updates status/bt at once.
 	sourceStateChanged := func() {
 		if monitor.Changed() {
 			publisher.PublishBleStatusIfChanged()
@@ -449,7 +449,7 @@ func run(ctx context.Context, cfg *types.Config) error {
 		switch {
 		case esphomeConfig.Host != "":
 			proxy, err := esphome.New(&esphomeConfig, log.Logger,
-				esphome.WithClientInfo("ble2homed "+version))
+				esphome.WithClientInfo("homed-bt "+version))
 			if err != nil {
 				return err
 			}
@@ -574,7 +574,7 @@ func run(ctx context.Context, cfg *types.Config) error {
 		periodicTasks(ctx, publisher, hadiscovery, historyManager, monitor)
 	}()
 
-	log.Info().Msg("ble2homed is running")
+	log.Info().Msg("homed-bt is running")
 	wg.Wait()
 	return nil
 }
@@ -592,7 +592,7 @@ func newLocalSource(cfg *types.BLEConfig) (source.Source, error) {
 }
 
 // makeSources builds the advertisement sources from the configuration. The
-// local adapter is created unless "ble": {"enabled": false} is set; when it
+// local adapter is created unless "bt": {"enabled": false} is set; when it
 // is not available, a warning is logged and the daemon continues with any
 // configured network sources (or waits for a source to be added from the UI).
 // When present, a disabled local source remains visible so it can be re-enabled
@@ -616,7 +616,7 @@ func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Sour
 	}
 	for i := range cfg.Sources {
 		proxy, err := esphome.New(&cfg.Sources[i], log.Logger,
-			esphome.WithClientInfo("ble2homed "+version))
+			esphome.WithClientInfo("homed-bt "+version))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create ESPHome source: %w", err)
 		}
@@ -648,7 +648,7 @@ func newDiscoveryManager(cfg *types.Config, sources []source.Source, publisher *
 		Config:  cfg.Discovery,
 		Browser: &proxydiscovery.MDNSBrowser{Interfaces: cfg.Discovery.Interfaces, Logger: logger},
 		Factory: func(c types.ESPHomeSourceConfig, failure error) (proxydiscovery.Proxy, error) {
-			opts := []esphome.Option{esphome.WithClientInfo("ble2homed " + version), esphome.WithDiscovered()}
+			opts := []esphome.Option{esphome.WithClientInfo("homed-bt " + version), esphome.WithDiscovered()}
 			if failure != nil {
 				opts = append(opts, esphome.WithFailure(failure))
 			}

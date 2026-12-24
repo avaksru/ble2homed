@@ -1,6 +1,6 @@
 // Pure formatting helpers of the BLE plugin. They return null when there is
 // nothing to show, so callers can fall back to the homed-web "empty" marker
-// (messages of older ble2homed versions have no rssi/source/sources/links).
+// (messages of older homed-bt versions have no rssi/source/sources/links).
 const BLEView =
 {
     // Bits of the ESPHome Bluetooth proxy feature flags (BluetoothProxyFeature)
@@ -119,7 +119,7 @@ const BLEView =
     // Nodes and links of the map: the local adapter (type 0), the proxies
     // (type 1) and the active devices (type 2); a link means the source
     // hears the device, with the averaged RSSI it reports. Devices from
-    // older ble2homed versions have no links and are drawn alone.
+    // Older versions have no links and are drawn alone.
     mapData(devices, sources)
     {
         let data = {nodes: new Array(), links: new Array()};
@@ -169,8 +169,8 @@ const BLEView =
 
 class BLE extends DeviceService
 {
-    static serviceName = 'ble';
-    static shortName = 'ble';
+    static serviceName = 'bt';
+    static shortName = 'BT';
 
     // Иконка Bluetooth вместо несуществующего в HOMEd web класса icon-enable
     static permitJoinIcon = 'mdi-bluetooth';
@@ -182,13 +182,13 @@ class BLE extends DeviceService
     permitJoin = false;
     permitJoinBlink = false;
 
-    // Advertisement sources from status/ble (empty for older ble2homed)
+    // Advertisement sources from status/bt (empty for older homed-bt)
     sources = new Array();
     page = null;
 
     constructor(controller, instance)
     {
-        super(controller, 'ble', instance);
+        super(controller, 'bt', instance);
         this.intervals.push(setInterval(function() { this.updateLastSeen(); }.bind(this), 100));
         this.intervals.push(setInterval(function() { this.blinkPermitJoin(); }.bind(this), BLE.permitJoinBlinkInterval));
     }
@@ -315,7 +315,7 @@ class BLE extends DeviceService
 
 updatePage()
     {
-        document.querySelector('#serviceVersion').innerHTML = this.version ? 'BLE ' + this.version : '<i>unknown</i>';
+        document.querySelector('#serviceVersion').innerHTML = this.version ? 'BT ' + this.version : '<i>unknown</i>';
         this.updatePermitJoinIndicator();
     }
 
@@ -402,9 +402,9 @@ updatePage()
             return;
         }
 
-        // device/ble/<id> carries the best source since ble2homed with
+        // device/bt/<id> carries the best source since homed-bt with
         // several sources (older messages: unknown). The RSSI comes only
-        // from the rssi expose (fd/ble/<id>); an rssi in device/ble/<id> of
+        // from the rssi expose (fd/bt/<id>); an rssi in device/bt/<id> of
         // older versions is ignored.
         if (list[0] == 'device')
         {
@@ -599,15 +599,15 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 seen.classList.add('lastSeen', 'right');
             });
 
-            table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { let once = cell.classList.contains('once'); sortTable(table, this.dataset.index, true, once); if (!once) localStorage.setItem('homedBLESortV2', this.dataset.index); }) );
-            sortTable(table, localStorage.getItem('homedBLESortV2') ?? 0);
+            table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { let once = cell.classList.contains('once'); sortTable(table, this.dataset.index, true, once); if (!once) localStorage.setItem('homedBTSortV2', this.dataset.index); }) );
+            sortTable(table, localStorage.getItem('homedBTSortV2') ?? 0);
             addTableSearch(table, 'devices', 'device', 5, [0]);
         });
     }
 
     // Map of the sources and the devices they hear, drawn like the ZigBee
     // map of homed-web (its d3 force layout and .deviceMap styles). It shows
-    // visibility only, from the "links" of status/ble, not live activity.
+    // visibility only, from the "links" of status/bt, not live activity.
     showDeviceMap()
     {
         loadHTML('deviceMap.html', this, this.content, function()
@@ -623,9 +623,9 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
             width = parseInt(map.style('width'));
             height = parseInt(map.style('height'));
 
-            link = map.selectAll('.link').data(data.links).enter().append('path').attr('class', 'link').attr('id', function(d, i) { return 'bleLink' + i; }).style('stroke', function(d) { return stroke[BLEView.rssiClass(d.rssi)] ?? null; });
+            link = map.selectAll('.link').data(data.links).enter().append('path').attr('class', 'link').attr('id', function(d, i) { return 'btLink' + i; }).style('stroke', function(d) { return stroke[BLEView.rssiClass(d.rssi)] ?? null; });
             text = map.selectAll('.text').data(data.links).enter().append('text').attr('class', 'text').attr('dy', -1);
-            text.append('textPath').style('text-anchor', 'middle').attr('startOffset', '50%').attr('href', function(d, i) { return '#bleLink' + i; }).text(function(d) { return d.rssi ?? ''; });
+            text.append('textPath').style('text-anchor', 'middle').attr('startOffset', '50%').attr('href', function(d, i) { return '#btLink' + i; }).text(function(d) { return d.rssi ?? ''; });
 
             node = map.append('g').selectAll('g').data(data.nodes).enter().append('g');
             node.append('path').attr('class', 'node').attr('d', d3.symbol().size(100).type(function(d) { return symbol[d.type]; })).style('opacity', function(d) { return d.type < 2 && !d.online ? 0.4 : null; });
@@ -694,7 +694,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                         !Number.isInteger(restartPause) || restartPause < 0)
                         return;
                     this.serviceCommand({
-                        action: 'updateBLEConfig',
+                        action: 'updateBTConfig',
                         data: {
                             name: name,
                             enabled: this.content.querySelector('[name="enabled"]').checked,
@@ -756,7 +756,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
             if (document.activeElement != name)
                 name.value = source.name ?? '';
             if (document.activeElement != enabled)
-                enabled.checked = source.bleEnabled === true;
+                enabled.checked = source.btEnabled === true;
             if (document.activeElement != scanInterval)
                 scanInterval.value = source.scanInterval ?? 0;
             if (document.activeElement != restartPause)

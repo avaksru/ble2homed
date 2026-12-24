@@ -80,13 +80,13 @@ permissions:
 # =============================================================================
 env:
   GO_VERSION: '1.22'
-  BINARY_NAME: ble2homed
+  BINARY_NAME: homed-bt
 
 # =============================================================================
 # Матрица поддерживаемых платформ
 # =============================================================================
 # Каждая платформа описана как JSON-объект с goos, goarch и опционально goarm.
-# Архив именуется: ble2homed-{artifact_suffix}.tar.gz (внутри homed-ble, homed-ble.conf, homed-web/)
+# Архив именуется: homed-bt-{artifact_suffix}.tar.gz (внутри homed-bt, homed-bt.conf, homed-web/)
 # =============================================================================
 
 jobs:
@@ -325,13 +325,13 @@ jobs:
         run: |
           cd "${{ github.workspace }}"
           BINARY_ORIG="${{ env.BINARY_NAME }}-${{ matrix.artifact_suffix }}"
-          BINARY_TARGET="homed-ble"
+          BINARY_TARGET="homed-bt"
 
-          # Archive layout: homed-ble (binary), homed-ble.conf, homed-web/
+          # Archive layout: homed-bt (binary), homed-bt.conf, homed-web/
           mv "${BINARY_ORIG}" "${BINARY_TARGET}"
-          cp configs/homed-ble.conf ./
+          cp configs/homed-bt.conf ./
           mkdir -p dist
-          tar czf "dist/${BINARY_ORIG}.tar.gz" "${BINARY_TARGET}" homed-ble.conf homed-web/
+          tar czf "dist/${BINARY_ORIG}.tar.gz" "${BINARY_TARGET}" homed-bt.conf homed-web/
 
           # Sizes for the release notes: target|binary bytes|archive bytes
           printf '%s|%s|%s\n' "${{ matrix.artifact_suffix }}" \
@@ -356,7 +356,7 @@ jobs:
 
       - name: Build packages (.ipk / .apk / .deb)
         run: |
-          scripts/package.sh "${{ matrix.artifact_suffix }}" homed-ble \
+          scripts/package.sh "${{ matrix.artifact_suffix }}" homed-bt \
             "${{ needs.prepare.outputs.pkg_version }}" dist
           for f in dist/*.ipk; do
             [ -e "$f" ] || continue
@@ -386,27 +386,27 @@ jobs:
           set -x
           DEB=$(ls dist/*.deb)
           sudo dpkg -i "$DEB"
-          /usr/bin/homed-ble -version
-          systemctl is-enabled homed-ble.service
-          test -f /etc/homed/homed-ble.conf
-          test -f /usr/share/homed-web/plugin/js/ble.js
+          /usr/bin/homed-bt -version
+          systemctl is-enabled homed-bt.service
+          test -f /etc/homed/homed-bt.conf
+          test -f /usr/share/homed-web/plugin/js/bt.js
           # An edited config survives reinstall and remove (it is a conffile).
-          echo '# local edit' | sudo tee -a /etc/homed/homed-ble.conf >/dev/null
+          echo '# local edit' | sudo tee -a /etc/homed/homed-bt.conf >/dev/null
           sudo dpkg -i "$DEB"
-          sudo grep -q '# local edit' /etc/homed/homed-ble.conf
-          sudo dpkg -r homed-ble
-          test ! -e /usr/bin/homed-ble
-          test ! -e /lib/systemd/system/homed-ble.service
-          sudo grep -q '# local edit' /etc/homed/homed-ble.conf
-          sudo dpkg --purge homed-ble
-          test ! -e /etc/homed/homed-ble.conf
+          sudo grep -q '# local edit' /etc/homed/homed-bt.conf
+          sudo dpkg -r homed-bt
+          test ! -e /usr/bin/homed-bt
+          test ! -e /lib/systemd/system/homed-bt.service
+          sudo grep -q '# local edit' /etc/homed/homed-bt.conf
+          sudo dpkg --purge homed-bt
+          test ! -e /etc/homed/homed-bt.conf
           test ! -e /usr/share/homed-web/plugin
 
       - name: Upload artifact
         if: needs.prepare.outputs.should_upload == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: ble2homed-${{ matrix.artifact_suffix }}
+          name: homed-bt-${{ matrix.artifact_suffix }}
           path: |
             dist/*
           retention-days: 30
@@ -446,7 +446,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
-          pattern: ble2homed-*
+          pattern: homed-bt-*
 
       - name: Prepare release files
         env:
@@ -454,7 +454,7 @@ jobs:
         run: |
           scripts/release-assets.sh artifacts release-files > sizes.md
           {
-            echo "## ble2homed ${TAG}"
+            echo "## homed-bt ${TAG}"
             echo
             echo "Linux builds: amd64, armv7, arm64, riscv64, mips (softfloat), mipsle (softfloat), mips64, ppc64le, s390x."
             echo "OpenWrt packages (.ipk for opkg, .apk for OpenWrt 25.12+) and Debian packages (.deb, amd64/arm64/armhf) hold the same binaries."
@@ -512,7 +512,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
-          pattern: ble2homed-*
+          pattern: homed-bt-*
 
       - name: Prepare release files
         env:
@@ -528,7 +528,7 @@ jobs:
             echo
             echo "- Commit: [\`$(git rev-parse --short=7 HEAD)\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) $(git log -1 --format=%s | sed 's/[<>]//g')"
             echo "- Date: $(TZ=UTC git show -s --format=%cd --date=format-local:'%Y-%m-%d %H:%M UTC' HEAD 2>/dev/null || date -u '+%Y-%m-%d %H:%M UTC')"
-            echo "- Version: \`${VERSION}\` (\`homed-ble -version\`), packages \`${PKG_VERSION}\`"
+            echo "- Version: \`${VERSION}\` (\`homed-bt -version\`), packages \`${PKG_VERSION}\`"
             echo "- Checksums: \`SHA256SUMS\` (\`sha256sum -c SHA256SUMS --ignore-missing\`)"
             echo
             echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`"

@@ -1,0 +1,16 @@
+{
+  "luci-app-homed-bt":
+  {
+    "description": "Grant access to /etc/homed/homed-bt.conf",
+    "read":
+    {
+      "file": {"/etc/homed/homed-bt.conf": ["read"]},
+      "ubus": {"file": ["read"]}
+    },
+    "write":
+    {
+      "file": {"/etc/homed/homed-bt.conf": ["write"]},
+      "ubus": {"file": ["write"]}
+    }
+  }
+}

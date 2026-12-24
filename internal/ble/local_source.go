@@ -224,7 +224,7 @@ func (l *LocalSource) notifyStateChange() {
 	}
 }
 
-// Status — состояние адаптера для status/ble.
+// Status — состояние адаптера для status/bt.
 func (l *LocalSource) Status() types.SourceStatus {
 	l.scannerMu.RLock()
 	defer l.scannerMu.RUnlock()

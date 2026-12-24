@@ -29,7 +29,7 @@ type StateNotifier interface {
 const minRateInterval = 5 * time.Second
 
 // Monitor counts the advertisements of every source and builds the source
-// list for status/ble. Sources can be added and removed while it runs (the
+// list for status/bt. Sources can be added and removed while it runs (the
 // proxies found by discovery). It is safe for concurrent use.
 type Monitor struct {
 	static []*monitorEntry // the sources given to NewMonitor, for Observe

@@ -8,9 +8,9 @@
 // All entries are owned by root:root and get a fixed modification time, so the
 // output is reproducible for the same input.
 //
-//	mkpkg -format ipk -root stage -name homed-ble -version 1.0 -arch x86_64 \
-//	      -scripts packaging/openwrt -conffiles /etc/homed/homed-ble.conf \
-//	      -description "..." -out homed-ble_1.0_x86_64.ipk
+//	mkpkg -format ipk -root stage -name homed-bt -version 1.0 -arch x86_64 \
+//	      -scripts packaging/openwrt -conffiles /etc/homed/homed-bt.conf \
+//	      -description "..." -out homed-bt_1.0_x86_64.ipk
 package main
 
 import (

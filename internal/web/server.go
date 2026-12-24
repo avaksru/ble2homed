@@ -174,7 +174,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	html := `<!DOCTYPE html>
 <html>
 <head>
-    <title>ble2homed</title>
+    <title>homed-bt</title>
     <style>
         body { font-family: Arial, sans-serif; margin: 20px; }
         h1 { color: #333; }
@@ -186,7 +186,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
     </style>
 </head>
 <body>
-    <h1>ble2homed - BLE to MQTT Bridge</h1>
+    <h1>homed-bt - Bluetooth to MQTT Bridge</h1>
     <p>Status: <span class="online">Running</span></p>
     <p>API Endpoints:</p>
     <ul>

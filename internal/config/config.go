@@ -18,7 +18,7 @@ func DefaultConfig() *types.Config {
 	return &types.Config{
 		MQTT: types.MQTTConfig{
 			Broker:   "tcp://localhost:1883",
-			ClientID: "ble2homed",
+			ClientID: "homed-bt",
 			QoS:      1,
 		},
 		BLE: types.BLEConfig{
@@ -28,7 +28,7 @@ func DefaultConfig() *types.Config {
 			ITAGNames:   []string{"iTAG"},
 		},
 		Publish: types.PublishConfig{
-			BasePrefix:     "/ble",
+			BasePrefix:     "/bt",
 			RetainPresence: false,
 		},
 		OnlyKnownDevices: true,
@@ -36,7 +36,7 @@ func DefaultConfig() *types.Config {
 			Enabled:   false,
 			Intervals: []string{"1m", "10m", "1h", "24h", "7d"},
 		},
-		DatabasePath: "/opt/homed-ble/database.json",
+		DatabasePath: "/opt/homed-bt/database.json",
 		Web: types.WebConfig{
 			Enabled: false,
 			Port:    8090,
@@ -83,6 +83,10 @@ func LoadConfig(path string) (*types.Config, error) {
 	config.ConfigFilePath = path
 
 	ext := strings.ToLower(filepath.Ext(path))
+	data, err = migrateLegacyBTConfig(data, ext)
+	if err != nil {
+		return nil, fmt.Errorf("failed to migrate config: %w", err)
+	}
 	switch ext {
 	case ".yaml", ".yml", ".conf":
 		if err := yaml.Unmarshal(data, config); err != nil {
@@ -148,11 +152,14 @@ func findConfigFile() string {
 	// Порядок поиска: config.yaml, config.yml, config.json
 	// В текущей директории и в ./configs/
 	candidates := []string{
-		"/etc/homed/homed-ble.conf",
-		"homed-ble.conf",
+		"/etc/homed/homed-bt.conf",
+		"homed-bt.conf",
 		"config.yaml",
 		"config.yml",
 		"config.json",
+		"configs/homed-bt.conf",
+		"/etc/homed/homed-ble.conf",
+		"homed-ble.conf",
 		"configs/homed-ble.conf",
 		"configs/config.yaml",
 		"configs/config.yml",
@@ -200,8 +207,9 @@ func validateConfig(config *types.Config) error {
 
 	// Проверка базового префикса
 	if config.Publish.BasePrefix == "" {
-		config.Publish.BasePrefix = "/ble"
+		config.Publish.BasePrefix = "/bt"
 	}
+
 	// Убираем trailing slash
 	config.Publish.BasePrefix = strings.TrimSuffix(config.Publish.BasePrefix, "/")
 
@@ -226,6 +234,47 @@ func validateConfig(config *types.Config) error {
 	}
 
 	return nil
+}
+
+func migrateLegacyBTConfig(data []byte, ext string) ([]byte, error) {
+	if ext == ".json" {
+		var config map[string]json.RawMessage
+		if err := json.Unmarshal(data, &config); err != nil {
+			return data, nil
+		}
+		if _, hasBT := config["bt"]; !hasBT {
+			if legacy, hasBLE := config["ble"]; hasBLE {
+				config["bt"] = legacy
+				delete(config, "ble")
+				return json.Marshal(config)
+			}
+		}
+		return data, nil
+	}
+
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return data, nil
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return data, nil
+	}
+	root := document.Content[0]
+	hasBT := false
+	var legacyKey *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		switch root.Content[i].Value {
+		case "bt":
+			hasBT = true
+		case "ble":
+			legacyKey = root.Content[i]
+		}
+	}
+	if !hasBT && legacyKey != nil {
+		legacyKey.Value = "bt"
+		return yaml.Marshal(&document)
+	}
+	return data, nil
 }
 
 func validateAdv2EthSources(sources []types.Adv2EthSourceConfig) error {

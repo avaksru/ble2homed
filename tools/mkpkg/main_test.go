@@ -15,9 +15,9 @@ func stage(t *testing.T) (root, scripts string) {
 	root = filepath.Join(dir, "root")
 	scripts = filepath.Join(dir, "scripts")
 	files := map[string]string{
-		"root/usr/bin/homed-ble":         "#!/bin/sh\necho bin\n",
-		"root/etc/homed/homed-ble.conf":  "{}\n",
-		"root/etc/init.d/homed-ble":      "#!/bin/sh /etc/rc.common\n",
+		"root/usr/bin/homed-bt":          "#!/bin/sh\necho bin\n",
+		"root/etc/homed/homed-bt.conf":   "{}\n",
+		"root/etc/init.d/homed-bt":       "#!/bin/sh /etc/rc.common\n",
 		"root/usr/share/homed-web/a.txt": "odd",
 		"scripts/postinst":               "#!/bin/sh\nexit 0\n",
 		"scripts/prerm":                  "#!/bin/sh\nexit 0\n",
@@ -41,8 +41,8 @@ func stage(t *testing.T) (root, scripts string) {
 func pkg(t *testing.T, format string) Package {
 	root, scripts := stage(t)
 	return Package{
-		Format: format, Name: "homed-ble", Version: "1.2.3+nightly20261209.1200.abcdef0",
-		Arch: "x86_64", Description: "test package", Conffiles: []string{"/etc/homed/homed-ble.conf"},
+		Format: format, Name: "homed-bt", Version: "1.2.3+nightly20261209.1200.abcdef0",
+		Arch: "x86_64", Description: "test package", Conffiles: []string{"/etc/homed/homed-bt.conf"},
 		Root: root, ScriptsDir: scripts, ModTime: time.Unix(1700000000, 0),
 	}
 }
@@ -66,11 +66,11 @@ func checkMembers(t *testing.T, p Package, members map[string][]byte) {
 	if modes["./postinst"] != 0o755 {
 		t.Errorf("postinst mode = %o", modes["./postinst"])
 	}
-	if got := string(bodies["./conffiles"]); got != "/etc/homed/homed-ble.conf\n" {
+	if got := string(bodies["./conffiles"]); got != "/etc/homed/homed-bt.conf\n" {
 		t.Errorf("conffiles = %q", got)
 	}
 	control := string(bodies["./control"])
-	for _, f := range []string{"Package: homed-ble\n", "Version: " + p.Version + "\n", "Architecture: x86_64\n", "Description: test package\n"} {
+	for _, f := range []string{"Package: homed-bt\n", "Version: " + p.Version + "\n", "Architecture: x86_64\n", "Description: test package\n"} {
 		if !strings.Contains(control, f) {
 			t.Errorf("control lacks %q:\n%s", f, control)
 		}
@@ -78,7 +78,7 @@ func checkMembers(t *testing.T, p Package, members map[string][]byte) {
 	size := "Installed-Size: 50\n" // bytes for ipk
 	if p.Format == "deb" {
 		size = "Installed-Size: 1\n" // KiB for deb
-		if !strings.Contains(string(bodies["./md5sums"]), "  usr/bin/homed-ble\n") {
+		if !strings.Contains(string(bodies["./md5sums"]), "  usr/bin/homed-bt\n") {
 			t.Errorf("md5sums = %q", bodies["./md5sums"])
 		}
 	}
@@ -90,13 +90,13 @@ func checkMembers(t *testing.T, p Package, members map[string][]byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantData := []string{"./", "./etc/", "./etc/homed/", "./etc/homed/homed-ble.conf", "./etc/init.d/",
-		"./etc/init.d/homed-ble", "./usr/", "./usr/bin/", "./usr/bin/homed-ble", "./usr/share/",
+	wantData := []string{"./", "./etc/", "./etc/homed/", "./etc/homed/homed-bt.conf", "./etc/init.d/",
+		"./etc/init.d/homed-bt", "./usr/", "./usr/bin/", "./usr/bin/homed-bt", "./usr/share/",
 		"./usr/share/homed-web/", "./usr/share/homed-web/a.txt"}
 	if !reflect.DeepEqual(names, wantData) {
 		t.Fatalf("data entries = %v, want %v", names, wantData)
 	}
-	if modes["./usr/bin/homed-ble"] != 0o755 || modes["./etc/init.d/homed-ble"] != 0o755 || modes["./etc/homed/homed-ble.conf"] != 0o644 {
+	if modes["./usr/bin/homed-bt"] != 0o755 || modes["./etc/init.d/homed-bt"] != 0o755 || modes["./etc/homed/homed-bt.conf"] != 0o644 {
 		t.Errorf("modes = %v", modes)
 	}
 	if string(bodies["./usr/share/homed-web/a.txt"]) != "odd" {
@@ -160,7 +160,7 @@ func TestValidate(t *testing.T) {
 		"version":  func(p *Package) { p.Version = "nightly" },
 		"space":    func(p *Package) { p.Version = "1 2" },
 		"conffile": func(p *Package) { p.Conffiles = []string{"/etc/missing"} },
-		"relative": func(p *Package) { p.Conffiles = []string{"etc/homed/homed-ble.conf"} },
+		"relative": func(p *Package) { p.Conffiles = []string{"etc/homed/homed-bt.conf"} },
 		"name":     func(p *Package) { p.Name = "" },
 	} {
 		p := pkg(t, "ipk")

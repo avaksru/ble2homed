@@ -16,7 +16,7 @@ import (
 
 func writeTemp(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "homed-ble.conf")
+	path := filepath.Join(t.TempDir(), "homed-bt.conf")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func writeTemp(t *testing.T, content string) string {
 
 func TestDefaultConfigStoragePaths(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.DatabasePath != "/opt/homed-ble/database.json" {
+	if cfg.DatabasePath != "/opt/homed-bt/database.json" {
 		t.Errorf("database path = %q", cfg.DatabasePath)
 	}
 	if cfg.Log.FilePath != types.DefaultLogFilePath {
@@ -66,6 +66,46 @@ func TestLoadConfigSources(t *testing.T) {
 	}
 }
 
+func TestLoadConfigBTKeyAndLegacyAlias(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      string
+		wantAdapter string
+		wantEnabled bool
+	}{
+		{
+			name:        "new JSON key takes precedence",
+			config:      `{"bt":{"adapter":"hci2","enabled":false},"ble":{"adapter":"hci1","enabled":true}}`,
+			wantAdapter: "hci2",
+			wantEnabled: false,
+		},
+		{
+			name:        "legacy JSON key",
+			config:      `{"ble":{"adapter":"hci1","enabled":false}}`,
+			wantAdapter: "hci1",
+			wantEnabled: false,
+		},
+		{
+			name:        "new YAML key",
+			config:      "bt:\n  adapter: hci3\n  enabled: false\n",
+			wantAdapter: "hci3",
+			wantEnabled: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := LoadConfig(writeTemp(t, tt.config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.BLE.Adapter != tt.wantAdapter || cfg.LocalAdapterEnabled() != tt.wantEnabled {
+				t.Fatalf("BT config = %+v, enabled = %v", cfg.BLE, cfg.LocalAdapterEnabled())
+			}
+		})
+	}
+}
+
 func TestLoadConfigAdv2EthSources(t *testing.T) {
 	path := writeTemp(t, `{"ble": {"enabled": false}, "adv2eth": [
   {"host": " 192.168.1.50 "},
@@ -91,7 +131,7 @@ func TestLoadConfigAdv2EthSources(t *testing.T) {
 		t.Error("ble.enabled=false did not disable the local adapter")
 	}
 
-	cfgPath := filepath.Join(t.TempDir(), "homed-ble.conf")
+	cfgPath := filepath.Join(t.TempDir(), "homed-bt.conf")
 	if err := SaveConfig(cfg, cfgPath); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +185,7 @@ func TestLoadConfigSourceKey(t *testing.T) {
 	// Saving keeps the key, so that a configuration rewritten by the
 	// daemon still connects.
 	cfg.BLE.Enabled = nil
-	path := filepath.Join(t.TempDir(), "homed-ble.conf")
+	path := filepath.Join(t.TempDir(), "homed-bt.conf")
 	if err := SaveConfig(cfg, path); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +262,7 @@ func TestLoadConfigRejectsBadSources(t *testing.T) {
 // Saving round-trips the sources and the local adapter switch.
 func TestSaveConfigSources(t *testing.T) {
 	off := false
-	path := filepath.Join(t.TempDir(), "homed-ble.conf")
+	path := filepath.Join(t.TempDir(), "homed-bt.conf")
 	cfg := DefaultConfig()
 	cfg.Sources = []types.ESPHomeSourceConfig{{Host: "192.168.1.50", Port: 6053, Keepalive: 20}}
 	cfg.BLE.Enabled = &off

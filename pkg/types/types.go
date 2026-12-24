@@ -41,7 +41,7 @@ type Config struct {
 	MQTTFormatJSON                bool                   `yaml:"mqtt_format_json" json:"mqtt_format_json"`
 	MQTTFormatDecodedKeyTopic     bool                   `yaml:"mqtt_format_decoded_key_topic" json:"mqtt_format_decoded_key_topic"`
 	HOMEd                         bool                   `yaml:"homed" json:"homed"`
-	BLE                           BLEConfig              `yaml:"ble" json:"ble"`
+	BLE                           BLEConfig              `yaml:"bt" json:"bt"`
 	Publish                       PublishConfig          `yaml:"publish" json:"publish"`
 	History                       HistoryConfig          `yaml:"history" json:"history"`
 	Web                           WebConfig              `yaml:"web" json:"web"`
@@ -290,7 +290,7 @@ func (c ESPHomeSourceConfig) PingInterval() time.Duration {
 }
 
 // LocalAdapterEnabled reports whether the local BLE adapter is used. It is on
-// unless the configuration sets "ble": {"enabled": false}.
+// unless the configuration sets "bt": {"enabled": false}.
 func (c *Config) LocalAdapterEnabled() bool { return c.BLE.Enabled == nil || *c.BLE.Enabled }
 
 // PublishConfig — настройки публикации
@@ -318,7 +318,7 @@ type HomeAssistantConfig struct {
 	Status  string `yaml:"status" json:"status"`
 }
 
-const DefaultLogFilePath = "/var/log/homed-ble/ble2homed.log"
+const DefaultLogFilePath = "/var/log/homed-bt/homed-bt.log"
 
 // LogConfig — настройки логирования
 type LogConfig struct {
@@ -421,7 +421,7 @@ type HomedExpose struct {
 	Common ExposeCommon `json:"common"`
 }
 
-// BleStatusDevice — информация об устройстве для топика status/ble
+// BleStatusDevice — информация об устройстве для топика status/bt
 type BleStatusDevice struct {
 	Active    bool                    `json:"active"`
 	Cloud     bool                    `json:"cloud"`
@@ -437,7 +437,7 @@ type BleStatusDevice struct {
 	Links map[string]int `json:"links,omitempty"`
 }
 
-// BleStatus — информация обо всех устройствах для топика status/ble
+// BleStatus — информация обо всех устройствах для топика status/bt
 type BleStatus struct {
 	Devices    []BleStatusDevice `json:"devices"`
 	Names      bool              `json:"names"`
@@ -455,7 +455,7 @@ const (
 	SourceTypeAdv2Eth = "adv2eth"
 )
 
-// SourceStatus describes one advertisement source in status/ble.
+// SourceStatus describes one advertisement source in status/bt.
 type SourceStatus struct {
 	ID     string `json:"id"`
 	Type   string `json:"type"`           // SourceTypeLocal, SourceTypeESPHome or SourceTypeAdv2Eth
@@ -480,7 +480,7 @@ type SourceStatus struct {
 	LastError string  `json:"lastError,omitempty"`
 	// Discovered marks a proxy found over mDNS rather than configured.
 	Discovered   bool  `json:"discovered,omitempty"`
-	BLEEnabled   *bool `json:"bleEnabled,omitempty"`
+	BLEEnabled   *bool `json:"btEnabled,omitempty"`
 	ScanInterval int   `json:"scanInterval,omitempty"`
 	RestartPause int   `json:"restartPause,omitempty"`
 }

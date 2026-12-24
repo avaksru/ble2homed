@@ -4,7 +4,7 @@
 #   scripts/release-assets.sh <artifacts-dir> <out-dir>
 #
 # Copies every *.tar.gz, *.ipk, *.apk and *.deb from <artifacts-dir> (any depth) and
-# configs/homed-ble.conf and install.sh to <out-dir>, writes <out-dir>/SHA256SUMS
+# configs/homed-bt.conf and install.sh to <out-dir>, writes <out-dir>/SHA256SUMS
 # and prints Markdown tables to stdout: binary and archive sizes (from the
 # size-*.txt files of the build jobs) and the packages by family.
 set -eu
@@ -18,7 +18,7 @@ OUT=$2
 mkdir -p "$OUT"
 
 find "$IN" -type f \( -name '*.tar.gz' -o -name '*.ipk' -o -name '*.apk' -o -name '*.deb' \) -exec cp {} "$OUT/" \;
-cp configs/homed-ble.conf install.sh "$OUT/"
+cp configs/homed-bt.conf install.sh "$OUT/"
 
 (
 	cd "$OUT"
@@ -36,7 +36,7 @@ find "$IN" -type f -name 'size-*.txt' -exec cat {} + | LC_ALL=C sort |
 
 # Packages: one row per family. The files of a family hold the same binary and
 # differ only in the architecture field, so the size is the largest of them.
-# Name: homed-ble_<version>_<arch>.<ext>; the version may contain '_' (apk), so
+# Name: homed-bt_<version>_<arch>.<ext>; the version may contain '_' (apk), so
 # the arch starts at the first '_'-field that is a family name.
 echo
 echo "| Packages | Architectures | Example | Size |"

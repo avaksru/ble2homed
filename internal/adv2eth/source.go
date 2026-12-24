@@ -140,7 +140,7 @@ func (s *Source) OnStateChange(fn func()) {
 	s.mu.Unlock()
 }
 
-// Status describes the source for status/ble.
+// Status describes the source for status/bt.
 func (s *Source) Status() types.SourceStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

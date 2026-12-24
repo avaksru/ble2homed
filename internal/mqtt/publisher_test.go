@@ -23,14 +23,16 @@ func (testPublishToken) Error() error                   { return nil }
 
 type testCommandClient struct {
 	mqttlib.Client
-	handler   mqttlib.MessageHandler
-	published map[string][]byte
-	retained  map[string]bool
+	handler    mqttlib.MessageHandler
+	subscribed map[string]byte
+	published  map[string][]byte
+	retained   map[string]bool
 }
 
 func (c *testCommandClient) IsConnected() bool { return true }
-func (c *testCommandClient) SubscribeMultiple(_ map[string]byte, handler mqttlib.MessageHandler) mqttlib.Token {
+func (c *testCommandClient) SubscribeMultiple(topics map[string]byte, handler mqttlib.MessageHandler) mqttlib.Token {
 	c.handler = handler
+	c.subscribed = topics
 	return testPublishToken{}
 }
 func (c *testCommandClient) Publish(topic string, _ byte, retained bool, payload interface{}) mqttlib.Token {
@@ -44,7 +46,7 @@ type testCommandMessage struct {
 	payload []byte
 }
 
-func (m testCommandMessage) Topic() string   { return "homed/command/ble" }
+func (m testCommandMessage) Topic() string   { return "homed/command/bt" }
 func (m testCommandMessage) Payload() []byte { return m.payload }
 
 func TestManualDeviceExposesAreSavedAndPublished(t *testing.T) {
@@ -60,9 +62,12 @@ func TestManualDeviceExposesAreSavedAndPublished(t *testing.T) {
 	if err := subscriber.SubscribeCommands(nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := raw.subscribed["homed/command/bt"]; !ok || len(raw.subscribed) != 1 {
+		t.Fatalf("subscribed topics = %v, want only homed/command/bt", raw.subscribed)
+	}
 
 	const mac = "ff:ff:12:aa:88:ba"
-	const topic = "homed/expose/ble/" + mac
+	const topic = "homed/expose/bt/" + mac
 	t.Cleanup(func() { lastExposeHash.Delete(mac) })
 	for _, step := range []struct {
 		name    string

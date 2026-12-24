@@ -48,10 +48,10 @@ func (d *Discovery) PublishDiscovery(device *types.Device) {
 
 func (d *Discovery) publishDeviceDiscovery(device *types.Device, knownDevice types.KnownDevice) {
 	topicName := types.NormalizeMACForTopic(device.MAC)
-	stateTopic := fmt.Sprintf("%s/fd/ble/%s", d.basePrefix, topicName)
+	stateTopic := fmt.Sprintf("%s/fd/bt/%s", d.basePrefix, topicName)
 	availabilityTopic := d.cfg.Status
 	if availabilityTopic == "" {
-		availabilityTopic = fmt.Sprintf("%s/device/ble/%s", d.basePrefix, topicName)
+		availabilityTopic = fmt.Sprintf("%s/device/bt/%s", d.basePrefix, topicName)
 	}
 
 	deviceName := knownDevice.Name
@@ -60,9 +60,9 @@ func (d *Discovery) publishDeviceDiscovery(device *types.Device, knownDevice typ
 	}
 
 	deviceInfo := map[string]interface{}{
-		"identifiers": []string{topicName},
-		"name":        deviceName,
-		"manufacturer": "ble2homed",
+		"identifiers":  []string{topicName},
+		"name":         deviceName,
+		"manufacturer": "homed-bt",
 	}
 	if knownDevice.Model != "" {
 		deviceInfo["model"] = knownDevice.Model
@@ -105,13 +105,13 @@ func (d *Discovery) publishSensorDiscovery(topicName, name, property, stateTopic
 	objectID = strings.ReplaceAll(objectID, ":", "")
 
 	config := map[string]interface{}{
-		"name":                      name,
-		"unique_id":                 uniqueID,
-		"state_topic":               stateTopic,
-		"availability_topic":        availabilityTopic,
-		"payload_available":         "online",
-		"payload_not_available":     "offline",
-		"device":                    deviceInfo,
+		"name":                  name,
+		"unique_id":             uniqueID,
+		"state_topic":           stateTopic,
+		"availability_topic":    availabilityTopic,
+		"payload_available":     "online",
+		"payload_not_available": "offline",
+		"device":                deviceInfo,
 	}
 
 	if component == "sensor" {

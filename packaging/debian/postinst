@@ -2,7 +2,10 @@
 set -e
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
 	systemctl daemon-reload
-	systemctl enable homed-ble.service
-	systemctl restart homed-ble.service || true
+	systemctl disable --now homed-ble.service || true
+	systemctl enable homed-bt.service
+	systemctl restart homed-bt.service || true
 fi
+rm -f /usr/share/homed-web/plugin/js/ble.js
+rm -rf /usr/share/homed-web/plugin/html/ble
 exit 0

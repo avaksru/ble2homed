@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# HOMEd BLE service (ble2homed), procd init script.
+# HOMEd BT service (homed-bt), procd init script.
 # START=88 like the other HOMEd services (after mosquitto, S80); the service
 # also reconnects to the broker on its own.
 
@@ -7,9 +7,9 @@ START=88
 STOP=10
 
 USE_PROCD=1
-NAME=homed-ble
-PROG=/usr/bin/homed-ble
-CONFIG=/etc/homed/homed-ble.conf
+NAME=homed-bt
+PROG=/usr/bin/homed-bt
+CONFIG=/etc/homed/homed-bt.conf
 
 start_service() {
 	procd_open_instance
@@ -21,7 +21,7 @@ start_service() {
 	procd_close_instance
 }
 
-# homed-ble reads its config only at start, so reload is a restart.
+# homed-bt reads its config only at start, so reload is a restart.
 reload_service() {
 	stop
 	start

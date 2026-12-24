@@ -64,7 +64,7 @@ type Options struct {
 // offline gets a new source on that address under the same ID. A device
 // found to be no Bluetooth proxy, or encrypted without a key, keeps an
 // offline source with the reason and is not tried again until its firmware
-// version changes or ble2homed restarts.
+// version changes or homed-bt restarts.
 type Manager struct {
 	opt  Options
 	keys map[string]string // normalized name or MAC -> key

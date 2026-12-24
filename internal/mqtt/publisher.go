@@ -31,8 +31,8 @@ type Publisher struct {
 	maxDevices          int // максимальное количество устройств
 	version             string
 	permitJoin          bool
-	lastBleStatusHash   string     // хэш последнего опубликованного status/ble
-	statusMu            sync.Mutex // serializes status/ble publishing
+	lastBleStatusHash   string     // хэш последнего опубликованного status/bt
+	statusMu            sync.Mutex // serializes status/bt publishing
 	sourceStatus        func() []types.SourceStatus
 	deviceLinks         func(mac string) map[string]int
 	lastDeviceAddedTime time.Time
@@ -49,7 +49,7 @@ func NewPublisher(client *Client, config *types.Config, logger zerolog.Logger, v
 	}
 
 	if config.DatabasePath == "" {
-		config.DatabasePath = "/opt/homed-ble/database.json"
+		config.DatabasePath = "/opt/homed-bt/database.json"
 	}
 
 	// Настраиваем zerolog для вывода в консоль с уровнем из конфигурации
@@ -1191,7 +1191,7 @@ func (p *Publisher) publishHomed(mac string, adv types.Advertisement, parsed map
 		// fd/{mac} — текущие значения как плоский JSON
 		fdFlat := device.GetFDFlat()
 		fdBytes, _ := json.Marshal(fdFlat)
-		if err := p.client.PublishJSON(fmt.Sprintf("%s/fd/ble/%s", base, topicName), fdBytes, false); err != nil {
+		if err := p.client.PublishJSON(fmt.Sprintf("%s/fd/bt/%s", base, topicName), fdBytes, false); err != nil {
 			return err
 		}
 	}
@@ -1289,7 +1289,7 @@ func (p *Publisher) publishExpose(mac string, device *types.Device) error {
 		return err
 	}
 
-	topic := fmt.Sprintf("%s/expose/ble/%s", base, topicName)
+	topic := fmt.Sprintf("%s/expose/bt/%s", base, topicName)
 	err = p.client.PublishJSON(topic, exposeBytes, true)
 
 	if err == nil {
@@ -1351,7 +1351,7 @@ func (p *Publisher) PublishStartupExpose(mac string) error {
 		return err
 	}
 
-	topic := fmt.Sprintf("%s/expose/ble/%s", base, topicName)
+	topic := fmt.Sprintf("%s/expose/bt/%s", base, topicName)
 	if err := p.client.PublishJSON(topic, exposeBytes, true); err != nil {
 		return err
 	}
@@ -1388,7 +1388,7 @@ func (p *Publisher) publishDeviceOffline(mac string, device *types.Device) error
 	base := p.config.MQTTPrefix
 	topicName := p.config.GetDeviceTopicName(mac)
 
-	topic := fmt.Sprintf("%s/device/ble/%s", base, topicName)
+	topic := fmt.Sprintf("%s/device/bt/%s", base, topicName)
 
 	payload := map[string]interface{}{
 		"lastSeen": device.GetLastSeen().Unix(),
@@ -1399,7 +1399,7 @@ func (p *Publisher) publishDeviceOffline(mac string, device *types.Device) error
 	return p.client.PublishJSON(topic, payloadBytes, true)
 }
 
-// publishBleStatus — публикация статуса всех устройств в топик status/ble
+// publishBleStatus — публикация статуса всех устройств в топик status/bt
 // Устройства сортируются в порядке, определённом в config.json (KnownDevicesOrder).
 // Если force=true, публикация выполняется независимо от хэша.
 // Возвращает true если был опубликован новый статус, false если ничего не изменилось.
@@ -1407,7 +1407,7 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 	p.statusMu.Lock()
 	defer p.statusMu.Unlock()
 	base := p.config.MQTTPrefix
-	topic := fmt.Sprintf("%s/status/ble", base)
+	topic := fmt.Sprintf("%s/status/bt", base)
 
 	var status types.BleStatus
 	status.Devices = make([]types.BleStatusDevice, 0)
@@ -1502,7 +1502,7 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 }
 
 // SetSourceStatus sets the function that lists the advertisement sources for
-// the "sources" field of status/ble. Call it before the sources start.
+// the "sources" field of status/bt. Call it before the sources start.
 func (p *Publisher) SetSourceStatus(fn func() []types.SourceStatus) {
 	p.statusMu.Lock()
 	p.sourceStatus = fn
@@ -1510,7 +1510,7 @@ func (p *Publisher) SetSourceStatus(fn func() []types.SourceStatus) {
 }
 
 // SetDeviceLinks sets the function that lists, for a device, the sources
-// hearing it and their RSSI (the "links" field of status/ble devices).
+// hearing it and their RSSI (the "links" field of status/bt devices).
 func (p *Publisher) SetDeviceLinks(fn func(mac string) map[string]int) {
 	p.statusMu.Lock()
 	p.deviceLinks = fn
@@ -1598,7 +1598,7 @@ func (p *Publisher) PublishEvent(eventType string, payload interface{}) error {
 // repeated here: it is published once, as the "rssi" expose of the device.
 func (p *Publisher) publishDeviceStatus(mac string, status string, lastSeen time.Time, source string) error {
 	topicName := p.config.GetDeviceTopicName(mac)
-	topic := fmt.Sprintf("%s/device/ble/%s", p.config.MQTTPrefix, topicName)
+	topic := fmt.Sprintf("%s/device/bt/%s", p.config.MQTTPrefix, topicName)
 
 	payload := map[string]interface{}{
 		"lastSeen": lastSeen.Unix(),

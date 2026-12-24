@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const source = fs.readFileSync(new URL('../../homed-web/plugin/js/ble.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('../../homed-web/plugin/js/bt.js', import.meta.url), 'utf8');
 const context = vm.createContext({ DeviceService: class {}, registerPlugin() {} });
 vm.runInContext(source + '\nthis.BLEView = BLEView; this.BLE = BLE;', context);
 const view = context.BLEView;
@@ -18,7 +18,7 @@ test('rssi colour levels', () => {
     assert.equal(view.rssiClass(-86), 'error');
 });
 
-test('missing values give null (older ble2homed messages)', () => {
+test('missing values give null (older homed-bt messages)', () => {
     assert.equal(view.rssi(undefined), null);
     assert.equal(view.rssi(null), null);
     assert.equal(view.source(undefined), null);
@@ -76,7 +76,7 @@ test('device power shows battery percentage or no value', () => {
 });
 
 test('device add and edit forms work without real-device binding fields', () => {
-    const html = fs.readFileSync(new URL('../../homed-web/plugin/html/ble/deviceEdit.html', import.meta.url), 'utf8');
+    const html = fs.readFileSync(new URL('../../homed-web/plugin/html/bt/deviceEdit.html', import.meta.url), 'utf8');
     assert.doesNotMatch(html, /name="(?:bindings|availabilityTopic|availabilityPattern)"/);
 
     const selectors = ['.data', '.name', 'input[name="name"]', 'textarea[name="note"]',

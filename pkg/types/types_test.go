@@ -137,6 +137,7 @@ func TestBleStatusSourcesJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if strings.Contains(string(b), "sources") {
 		t.Errorf("empty source list is published: %s", b)
 	}
@@ -147,5 +148,16 @@ func TestBleStatusSourcesJSON(t *testing.T) {
 	want := `"sources":[{"id":"local","type":"local","online":true,"rate":2.5,"total":0}]`
 	if !strings.Contains(string(b), want) {
 		t.Errorf("status = %s, want it to contain %s", b, want)
+	}
+}
+
+func TestSourceStatusUsesBTEnabledJSONKey(t *testing.T) {
+	enabled := true
+	data, err := json.Marshal(SourceStatus{BLEEnabled: &enabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"btEnabled":true`) || strings.Contains(string(data), `"bleEnabled"`) {
+		t.Fatalf("local source status = %s", data)
 	}
 }

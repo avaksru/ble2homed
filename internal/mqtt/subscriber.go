@@ -125,8 +125,8 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 			return
 		}
 
-		// Обработка команд из топика /command/ble
-		if topic == fmt.Sprintf("%s/command/ble", s.base) {
+		// Обработка команд из топика /command/bt
+		if topic == fmt.Sprintf("%s/command/bt", s.base) {
 			var cmd bleCommand
 
 			if err := json.Unmarshal(payload, &cmd); err != nil {
@@ -157,7 +157,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 					s.logger.Error().Err(err).Str("device", deviceID).Msg("Failed to remove device")
 					return
 				}
-				s.publisher.PublishEvent("ble", map[string]string{"device": removedID, "event": "removed"})
+				s.publisher.PublishEvent("bt", map[string]string{"device": removedID, "event": "removed"})
 				s.publisher.PublishBleStatusNow()
 				return
 
@@ -181,7 +181,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 				if err := s.publisher.PublishStartupExpose(mac); err != nil {
 					s.logger.Error().Err(err).Str("device", deviceID).Msg("Failed to publish updated device exposes")
 				}
-				s.publisher.PublishEvent("ble", map[string]string{"device": deviceID, "event": "updated"})
+				s.publisher.PublishEvent("bt", map[string]string{"device": deviceID, "event": "updated"})
 				s.publisher.PublishBleStatusNow()
 				return
 
@@ -199,7 +199,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 					s.logger.Error().Err(err).Str("source", deviceID).Msg("Failed to remove advertisement source")
 					return
 				}
-				s.publisher.PublishEvent("ble", map[string]string{"source": deviceID, "event": "removed"})
+				s.publisher.PublishEvent("bt", map[string]string{"source": deviceID, "event": "removed"})
 				s.publisher.PublishBleStatusNow()
 				return
 
@@ -219,7 +219,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 					s.logger.Error().Err(err).Msg("Failed to add Bluetooth proxy source")
 					return
 				}
-				s.publisher.PublishEvent("ble", map[string]string{"event": "source_added"})
+				s.publisher.PublishEvent("bt", map[string]string{"event": "source_added"})
 				s.publisher.PublishBleStatusNow()
 				return
 
@@ -239,11 +239,11 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 					s.logger.Error().Err(err).Str("source", deviceID).Msg("Failed to update Bluetooth proxy source")
 					return
 				}
-				s.publisher.PublishEvent("ble", map[string]string{"source": deviceID, "event": "updated"})
+				s.publisher.PublishEvent("bt", map[string]string{"source": deviceID, "event": "updated"})
 				s.publisher.PublishBleStatusNow()
 				return
 
-			case "updateBLEConfig":
+			case "updateBTConfig", "updateBLEConfig":
 				configHandler, ok := handler.(interface {
 					HandleBLEConfig(map[string]interface{}) error
 				})
@@ -289,7 +289,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 					}
 
 					topicName := s.publisher.Config().GetDeviceTopicName(deviceCopy.MAC)
-					fdTopic := fmt.Sprintf("%s/fd/ble/%s", s.publisher.Config().Publish.BasePrefix, topicName)
+					fdTopic := fmt.Sprintf("%s/fd/bt/%s", s.publisher.Config().Publish.BasePrefix, topicName)
 
 					if err := s.client.PublishJSON(fdTopic, fdBytes, false); err != nil {
 						s.logger.Error().Err(err).Str("topic", fdTopic).Msg("Failed to publish device properties")
@@ -309,7 +309,7 @@ func (s *Subscriber) SubscribeCommands(handler CommandHandler) error {
 	}
 
 	topics := map[string]byte{
-		fmt.Sprintf("%s/command/ble", s.base): 1,
+		fmt.Sprintf("%s/command/bt", s.base): 1,
 	}
 
 	if err := s.client.SubscribeMultiple(topics, messageHandler); err != nil {

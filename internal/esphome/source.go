@@ -74,7 +74,7 @@ var (
 )
 
 // DefaultClientInfo is the client description sent when no other is set.
-const DefaultClientInfo = "ble2homed"
+const DefaultClientInfo = "homed-bt"
 
 // ESPHomeSource receives raw BLE advertisements from an ESPHome Bluetooth
 // proxy over the native API (Noise-encrypted when the source has a key) and
@@ -363,7 +363,7 @@ func (s *ESPHomeSource) OnStateChange(fn func()) {
 	s.mu.Unlock()
 }
 
-// Status describes the proxy for status/ble; it implements
+// Status describes the proxy for status/bt; it implements
 // source.StatusReporter.
 func (s *ESPHomeSource) Status() types.SourceStatus {
 	s.mu.RLock()

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Remove the homed-web plugin directories if they are empty now.
 [ -n "$IPKG_INSTROOT" ] && exit 0
-for d in /usr/share/homed-web/plugin/html/ble /usr/share/homed-web/plugin/html /usr/share/homed-web/plugin/js /usr/share/homed-web/plugin; do
+for d in /usr/share/homed-web/plugin/html/bt /usr/share/homed-web/plugin/html/ble /usr/share/homed-web/plugin/html /usr/share/homed-web/plugin/js /usr/share/homed-web/plugin; do
 	rmdir "$d" 2>/dev/null
 done
 # LuCI page removed: drop the menu cache and the ACL.

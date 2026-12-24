@@ -1,14 +1,14 @@
 #!/bin/sh
-# Build OpenWrt .ipk/.apk and Debian .deb packages of homed-ble for one build target.
+# Build OpenWrt .ipk/.apk and Debian .deb packages of homed-bt for one build target.
 #
 #   scripts/package.sh <artifact-suffix> <binary> <version> <out-dir>
 #
 #   artifact-suffix  linux-amd64, linux-arm64, linux-armv7, linux-mips or linux-mipsle
 #                    (other targets have no packages and are skipped)
-#   binary           the cross-compiled homed-ble binary
+#   binary           the cross-compiled homed-bt binary
 #   version          package version, must start with a digit (e.g. 2.1.0 or
 #                    2.0.0+nightly20261209.1530.abc1234)
-#   out-dir          where homed-ble_<version>_<arch>.{ipk,apk,deb} are written
+#   out-dir          where homed-bt_<version>_<arch>.{ipk,apk,deb} are written
 #
 # The packages hold the same binary; one .ipk and one .apk are written for every
 # OpenWrt architecture name the binary runs on (opkg and apk only install
@@ -57,9 +57,9 @@ linux-mipsle)
 	;;
 esac
 
-NAME=homed-ble
-CONF=/etc/homed/homed-ble.conf
-DESC="BLE to MQTT bridge for HOMEd (ble2homed): local HCI adapter and ESPHome Bluetooth proxies"
+NAME=homed-bt
+CONF=/etc/homed/homed-bt.conf
+DESC="Bluetooth to MQTT bridge for HOMEd (homed-bt): local HCI adapter and ESPHome Bluetooth proxies"
 HOMEPAGE="https://github.com/avaksru/ble2homed"
 # Static Go binary: only libc/procd from the base system; no homed-qt.
 IPK_DEPENDS="libc"
@@ -74,19 +74,19 @@ stage() {
 	mkdir -p "$1/usr/bin" "$1/etc/homed" "$1/usr/share/homed-web"
 	cp "$BINARY" "$1/usr/bin/$NAME"
 	chmod 755 "$1/usr/bin/$NAME"
-	cp "$ROOT/configs/homed-ble.conf" "$1$CONF"
+	cp "$ROOT/configs/homed-bt.conf" "$1$CONF"
 	# The config holds the MQTT password: root only (as install.sh does).
 	chmod 600 "$1$CONF"
 	cp -R "$ROOT/homed-web/plugin" "$1/usr/share/homed-web/"
 }
 
-# stage_luci <dir>: LuCI page "HOMEd -> BLE" (OpenWrt only), shipped inside the
+# stage_luci <dir>: LuCI page "HOMEd -> BT" (OpenWrt only), shipped inside the
 # package like the other HOMEd services do.
 stage_luci() {
 	mkdir -p "$1/usr/share/luci/menu.d" "$1/usr/share/rpcd/acl.d" "$1/www/luci-static/resources/view/homed"
-	install -m 644 "$ROOT/packaging/luci/luci-app-homed-ble.menu.json" "$1/usr/share/luci/menu.d/luci-app-homed-ble.json"
-	install -m 644 "$ROOT/packaging/luci/luci-app-homed-ble.acl.json" "$1/usr/share/rpcd/acl.d/luci-app-homed-ble.json"
-	install -m 644 "$ROOT/packaging/luci/ble.js" "$1/www/luci-static/resources/view/homed/ble.js"
+	install -m 644 "$ROOT/packaging/luci/luci-app-homed-bt.menu.json" "$1/usr/share/luci/menu.d/luci-app-homed-bt.json"
+	install -m 644 "$ROOT/packaging/luci/luci-app-homed-bt.acl.json" "$1/usr/share/rpcd/acl.d/luci-app-homed-bt.json"
+	install -m 644 "$ROOT/packaging/luci/bt.js" "$1/www/luci-static/resources/view/homed/bt.js"
 }
 
 (cd "$ROOT" && go build -o "$TMP/mkpkg" ./tools/mkpkg)
@@ -94,7 +94,7 @@ stage_luci() {
 stage "$TMP/ipk"
 stage_luci "$TMP/ipk"
 mkdir -p "$TMP/ipk/etc/init.d"
-cp "$ROOT/packaging/openwrt/homed-ble.init" "$TMP/ipk/etc/init.d/$NAME"
+cp "$ROOT/packaging/openwrt/homed-bt.init" "$TMP/ipk/etc/init.d/$NAME"
 chmod 755 "$TMP/ipk/etc/init.d/$NAME"
 for arch in $IPK_ARCHS; do
 	"$TMP/mkpkg" -format ipk -root "$TMP/ipk" -scripts "$ROOT/packaging/openwrt" \
@@ -134,8 +134,8 @@ fi
 if [ -n "$DEB_ARCH" ]; then
 	stage "$TMP/deb"
 	mkdir -p "$TMP/deb/lib/systemd/system"
-	cp "$ROOT/packaging/systemd/homed-ble.service" "$TMP/deb/lib/systemd/system/"
-	chmod 644 "$TMP/deb/lib/systemd/system/homed-ble.service"
+	cp "$ROOT/packaging/systemd/homed-bt.service" "$TMP/deb/lib/systemd/system/"
+	chmod 644 "$TMP/deb/lib/systemd/system/homed-bt.service"
 	"$TMP/mkpkg" -format deb -root "$TMP/deb" -scripts "$ROOT/packaging/debian" \
 		-name "$NAME" -version "$VERSION" -arch "$DEB_ARCH" -conffiles "$CONF" -private "$CONF" \
 		-description "$DESC" -homepage "$HOMEPAGE" \
