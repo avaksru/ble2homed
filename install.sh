@@ -212,6 +212,7 @@ install_apk() {
 	service_stop_legacy
 	# Release packages are not signed with an OpenWrt key.
 	apk add --allow-untrusted "$TMP/$asset"
+	"$INIT" enable
 	[ "$START" = 1 ] || "$INIT" stop 2>/dev/null || true
 	info "Configuration: $CONF (kept on updates; a newer default goes to $CONF.apk-new)"
 	info "Service: procd ($INIT); logs: logread -f -e $APP"

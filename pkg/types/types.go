@@ -427,7 +427,7 @@ type BleStatusDevice struct {
 	Cloud     bool                    `json:"cloud"`
 	Discovery bool                    `json:"discovery"`
 	Exposes   []string                `json:"exposes"`
-	ID        string                  `json:"id"`
+	ID        string                  `json:"address"`
 	Name      string                  `json:"name"`
 	Options   map[string]ExposeOption `json:"options,omitempty"`
 	Real      bool                    `json:"real"`

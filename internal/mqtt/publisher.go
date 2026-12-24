@@ -460,7 +460,7 @@ type dbDevice struct {
 	Discovery bool                          `json:"discovery"`
 	Exposes   []string                      `json:"exposes"`
 	Options   map[string]types.ExposeOption `json:"options,omitempty"`
-	ID        string                        `json:"id"`
+	ID        string                        `json:"address"`
 	Name      string                        `json:"name"`
 	Real      bool                          `json:"real"`
 	ITAG      bool                          `json:"itag,omitempty"`
@@ -1419,6 +1419,7 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 		status.Sources = p.sourceStatus()
 	}
 
+	var exposesByID map[string][]string
 	// Используем KnownDevicesOrder для сохранения порядка из config.json
 	for _, mac := range p.config.KnownDevicesOrder {
 		knownDevice, exists := p.config.KnownDevices[mac]
@@ -1435,18 +1436,20 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 			Real:      true,
 		}
 
-		// Всегда берем exposes из базы данных, чтобы набор полей был стабильным
-		// и не менялся при получении частичных BLE пакетов
-		db, err := p.loadDeviceDatabase()
-		if err == nil {
+		if exposesByID == nil {
+			db, err := p.loadDeviceDatabase()
+			if err != nil {
+				return false, fmt.Errorf("load device database for BLE status: %w", err)
+			}
+			exposesByID = make(map[string][]string, len(db.Devices))
 			for _, dbDevice := range db.Devices {
-				if types.NormalizeMACForTopic(dbDevice.ID) == mac {
-					statusDevice.Exposes = dbDevice.Exposes
-					statusDevice.Last = 0
-					break
+				id := types.NormalizeMACForTopic(dbDevice.ID)
+				if _, exists := exposesByID[id]; !exists {
+					exposesByID[id] = dbDevice.Exposes
 				}
 			}
 		}
+		statusDevice.Exposes = exposesByID[mac]
 
 		if p.deviceLinks != nil {
 			statusDevice.Links = p.deviceLinks(mac)
