@@ -1432,6 +1432,7 @@ func (p *Publisher) publishBleStatus(force bool) (bool, error) {
 			Cloud:     knownDevice.HOMEdCloud,
 			Discovery: knownDevice.HOMEdDiscovery,
 			ID:        mac,
+			Address:   mac,
 			Name:      knownDevice.Name,
 			Real:      true,
 		}

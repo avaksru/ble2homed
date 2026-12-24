@@ -106,6 +106,24 @@ func TestPublishBleStatusUsesCurrentDatabase(t *testing.T) {
 		if err := json.Unmarshal(raw.published["homed/status/bt"], &status); err != nil {
 			t.Fatal(err)
 		}
+		var wireStatus struct {
+			Devices []struct {
+				ID      string `json:"id"`
+				Address string `json:"address"`
+			} `json:"devices"`
+		}
+		if err := json.Unmarshal(raw.published["homed/status/bt"], &wireStatus); err != nil {
+			t.Fatal(err)
+		}
+		if len(wireStatus.Devices) != 2 {
+			t.Fatalf("wire status devices = %+v", wireStatus.Devices)
+		}
+		for i, wantID := range []string{"cc:dd", "aa:bb"} {
+			device := wireStatus.Devices[i]
+			if device.ID != wantID || device.Address != wantID {
+				t.Errorf("wire status device %d: id = %q, address = %q, want both %q", i, device.ID, device.Address, wantID)
+			}
+		}
 		if len(status.Devices) != 2 || status.Devices[0].ID != "cc:dd" ||
 			!reflect.DeepEqual(status.Devices[0].Exposes, []string{"battery"}) ||
 			status.Devices[1].ID != "aa:bb" || !reflect.DeepEqual(status.Devices[1].Exposes, want) {
