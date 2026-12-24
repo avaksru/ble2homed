@@ -12,7 +12,7 @@
 #
 # Examples:
 #   curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --version nightly
+#   curl -fsSL https://github.com/avaksru/ble2homed/releases/download/nightly/install.sh | sh -s -- --version nightly
 #   sh install.sh uninstall
 #
 # The binary goes to /usr/bin/homed-bt, the configuration to

@@ -102,13 +102,13 @@ curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install
 Установка nightly-сборки:
 
 ```sh
-curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- --version nightly
+curl -fsSL https://github.com/avaksru/ble2homed/releases/download/nightly/install.sh | sh -s -- --version nightly
 ```
 
 Установка конкретного тега:
 
 ```sh
-curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh -s -- --version v1.2.3
+curl -fsSL https://github.com/avaksru/ble2homed/releases/download/v1.2.3/install.sh | sh -s -- --version v1.2.3
 ```
 
 Установка без автозапуска службы:
@@ -132,7 +132,7 @@ curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install
 Локальный запуск (скачать скрипт один раз и запускать с опциями):
 
 ```sh
-wget https://github.com/avaksru/ble2homed/releases/latest/download/install.sh
+wget https://github.com/avaksru/ble2homed/releases/download/nightly/install.sh
 sudo sh install.sh --version nightly --no-start
 ```
 
